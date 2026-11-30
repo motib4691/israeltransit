@@ -1,14 +1,14 @@
 package il.co.israeltransit.offline.ui
 
-import androidx.compose.ui.res.stringResource
-import il.co.israeltransit.offline.R
-
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
@@ -16,17 +16,34 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import il.co.israeltransit.offline.R
+import il.co.israeltransit.offline.database.TransitRepository
 
 object OperatorTheme {
 
     const val ICON_ROUTE_FROM = "📍"
     const val ICON_ROUTE_TO = "🏁"
+
+    val COLOR_FROM_PREFIX = Color(0xFF1565C0)
+    val COLOR_TO_PREFIX = Color(0xFF2E7D32)
 
     /**
      * רשימת כל מפעילי התחבורה הציבורית בישראל לבחירה מהירה בסינון
@@ -71,6 +88,36 @@ object OperatorTheme {
         }
     }
 
+    fun getOperatorDrawableName(agencyName: String): String? {
+        val name = agencyName.trim()
+        return when {
+            name.contains("אגד תעבורה") -> "op_egged_taavura"
+            name.contains("אגד") -> "op_egged"
+            name.contains("דן בדרום") -> "op_dan_darom"
+            name.contains("דן באר שבע") -> "op_dan_beersheba"
+            name.contains("דן") -> "op_dan"
+            name.contains("מטרופולין") -> "op_metropoline"
+            name.contains("קווים") -> "op_kavim"
+            name.contains("סופרבוס") -> "op_superbus"
+            name.contains("אלקטרה") || name.contains("אפיקים") -> "op_electra_afikim"
+            name.contains("תנופה") -> "op_tnufa"
+            name.contains("אקסטרה") || name.contains("extra", ignoreCase = true) -> "op_extra"
+            name.contains("רכבת ישראל") -> "op_rail"
+            name.contains("כפיר") || name.contains("הקלה בירושלים") -> "op_kfir"
+            name.contains("תבל") || name.contains("דנקל") -> "op_dankal"
+            name.contains("בית שמש") -> "op_beit_shemesh"
+            name.contains("נתיב אקספרס") -> "op_nateev_express"
+            name.contains("גלים") -> "op_galim"
+            name.contains("ש.א.מ") || name.contains("ש.א.מ.") -> "op_sham_nazareth"
+            name.contains("נסיעות ותיירות") -> "op_nazareth_tourism"
+            name.contains("ג'י-בי") || name.contains("גי בי") || name.contains("gb", ignoreCase = true) -> "op_gb_tours"
+            name.contains("כרמלית") -> "op_carmelit"
+            name.contains("רכבלית") || name.contains("כבל אקספרס") -> "op_rakbalit"
+            name.contains("גולן") -> "op_golan"
+            else -> null
+        }
+    }
+
     fun getTransitIcon(routeType: String, agencyName: String): String {
         return when {
             routeType == "2" || agencyName.contains("רכבת ישראל") -> "🚆"
@@ -79,8 +126,113 @@ object OperatorTheme {
         }
     }
 
+    fun getStopKindSymbol(kind: TransitRepository.StopTransportKind): String {
+        return when (kind) {
+            TransitRepository.StopTransportKind.RAIL -> "🚆"
+            TransitRepository.StopTransportKind.LIGHT_RAIL -> "🚊"
+            TransitRepository.StopTransportKind.BUS -> "🚏"
+        }
+    }
+
     fun normalizeHebrew(text: String): String {
         return text.replace("[\"'״׳\\-–\\s]".toRegex(), "").trim().lowercase()
+    }
+
+    /**
+     * צובע את התווים 'מ-' בכחול ואת 'ל-' בירוק בתחנות העלייה והירידה, ללא שינוי יתר הטקסט.
+     */
+    fun buildFromToAnnotatedText(text: String): AnnotatedString {
+        return buildAnnotatedString {
+            var i = 0
+            while (i < text.length) {
+                val atBoundary = i == 0 || text[i - 1].isWhitespace()
+                if (atBoundary && i + 1 < text.length && text[i + 1] == '-') {
+                    when (text[i]) {
+                        'מ' -> {
+                            withStyle(SpanStyle(color = COLOR_FROM_PREFIX, fontWeight = FontWeight.Bold)) {
+                                append("מ-")
+                            }
+                            i += 2
+                            continue
+                        }
+                        'ל' -> {
+                            withStyle(SpanStyle(color = COLOR_TO_PREFIX, fontWeight = FontWeight.Bold)) {
+                                append("ל-")
+                            }
+                            i += 2
+                            continue
+                        }
+                    }
+                }
+                append(text[i])
+                i++
+            }
+        }
+    }
+}
+
+@Composable
+fun WalkingPersonIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 22.dp,
+    tint: Color = MaterialTheme.colorScheme.secondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.11f).coerceAtLeast(2f)
+
+        // ראש
+        drawCircle(
+            color = tint,
+            radius = w * 0.12f,
+            center = Offset(w * 0.54f, h * 0.17f)
+        )
+
+        // גוף (מוטה מעט קדימה בכיוון הליכה)
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.52f, h * 0.30f),
+            end = Offset(w * 0.45f, h * 0.59f),
+            strokeWidth = stroke * 1.15f,
+            cap = StrokeCap.Round
+        )
+
+        // יד קדמית
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.51f, h * 0.35f),
+            end = Offset(w * 0.72f, h * 0.49f),
+            strokeWidth = stroke * 0.9f,
+            cap = StrokeCap.Round
+        )
+
+        // יד אחורית
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.50f, h * 0.35f),
+            end = Offset(w * 0.28f, h * 0.52f),
+            strokeWidth = stroke * 0.9f,
+            cap = StrokeCap.Round
+        )
+
+        // רגל קדמית
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.45f, h * 0.59f),
+            end = Offset(w * 0.67f, h * 0.89f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+
+        // רגל אחורית
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.45f, h * 0.59f),
+            end = Offset(w * 0.27f, h * 0.89f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
     }
 }
 
@@ -91,8 +243,17 @@ fun TransitLineBadge(
     routeType: String = "3",
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val color = OperatorTheme.getOperatorColor(agencyName)
     val icon = OperatorTheme.getTransitIcon(routeType, agencyName)
+    val drawableName = OperatorTheme.getOperatorDrawableName(agencyName)
+    val logoResId = remember(drawableName) {
+        if (drawableName != null) {
+            context.resources.getIdentifier(drawableName, "drawable", context.packageName)
+        } else {
+            0
+        }
+    }
 
     Box(
         modifier = modifier
@@ -102,7 +263,16 @@ fun TransitLineBadge(
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(text = icon, fontSize = 12.sp)
+            if (logoResId != 0) {
+                Image(
+                    painter = painterResource(id = logoResId),
+                    contentDescription = agencyName,
+                    modifier = Modifier.size(15.dp),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                Text(text = icon, fontSize = 12.sp)
+            }
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = lineNumber,
