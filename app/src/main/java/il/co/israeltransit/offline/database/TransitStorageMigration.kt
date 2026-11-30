@@ -35,7 +35,10 @@ class TransitStorageMigration(context: Context) {
     }
 
     @Synchronized
-    fun moveTo(locationId: String): MigrationResult {
+    fun moveTo(
+        locationId: String,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): MigrationResult {
         val sourceLocation = storage.getSelectedLocation()
             ?: return failure("לא ניתן לזהות את מיקום האחסון הנוכחי")
 
@@ -74,6 +77,8 @@ class TransitStorageMigration(context: Context) {
         }
 
         return try {
+            onProgress?.invoke(2, "בודק תקינות קבצים לפני העברה... (2%)")
+
             if (!targetDirectory.exists() && !targetDirectory.mkdirs()) {
                 error("לא ניתן ליצור תיקייה במיקום החדש")
             }
@@ -142,9 +147,11 @@ class TransitStorageMigration(context: Context) {
                 return failure("לא נמצאו קבצים להעברה")
             }
 
-            val requiredBytes = assets.sumOf {
+            val totalCopyBytes = assets.sumOf {
                 calculateSize(it.source)
-            } + EXTRA_SPACE
+            }
+
+            val requiredBytes = totalCopyBytes + EXTRA_SPACE
 
             val availableBytes = StatFs(
                 targetDirectory.absolutePath
@@ -168,12 +175,25 @@ class TransitStorageMigration(context: Context) {
             }
 
             val installed = mutableListOf<Asset>()
+            var copiedSoFar = 0L
+            var lastReportedPct = -1
+
+            val reportCopyBytes: (Int) -> Unit = { delta ->
+                if (delta > 0 && onProgress != null && totalCopyBytes > 0L) {
+                    copiedSoFar += delta
+                    val pct = (5 + ((copiedSoFar * 80L) / totalCopyBytes).toInt()).coerceIn(5, 85)
+                    if (pct != lastReportedPct) {
+                        lastReportedPct = pct
+                        onProgress.invoke(pct, "מעתיק קבצים למיקום החדש... ($pct%)")
+                    }
+                }
+            }
 
             try {
                 // Copy and validate every source before replacing targets.
                 for (asset in assets) {
                     if (asset.isDirectory) {
-                        copyDirectory(asset.source, asset.temporary)
+                        copyDirectory(asset.source, asset.temporary, reportCopyBytes)
                         asset.validate(asset.temporary)
                         check(
                             calculateSize(asset.temporary) == calculateSize(asset.source)
@@ -181,7 +201,7 @@ class TransitStorageMigration(context: Context) {
                             "גודל התיקייה שהועתקה אינו תואם למקור"
                         }
                     } else {
-                        copyFile(asset.source, asset.temporary)
+                        copyFile(asset.source, asset.temporary, reportCopyBytes)
                         asset.validate(asset.temporary)
                         check(
                             asset.temporary.length() == asset.source.length()
@@ -190,6 +210,8 @@ class TransitStorageMigration(context: Context) {
                         }
                     }
                 }
+
+                onProgress?.invoke(88, "מאמת ומתקין את הקבצים במיקום החדש... (88%)")
 
                 // Preserve existing target files before installing replacements.
                 for (asset in assets) {
@@ -211,6 +233,8 @@ class TransitStorageMigration(context: Context) {
 
                     installed += asset
                 }
+
+                onProgress?.invoke(94, "מאמת את תקינות המיקום החדש... (94%)")
 
                 // Validate the complete destination before selecting it.
                 for (asset in assets) {
@@ -254,6 +278,8 @@ class TransitStorageMigration(context: Context) {
                 throw exception
             }
 
+            onProgress?.invoke(97, "מנקה קבצים ישנים... (97%)")
+
             // The new location is active and all destination files were validated.
             // Only now remove the old source files.
             val undeletedSources = mutableListOf<String>()
@@ -268,6 +294,7 @@ class TransitStorageMigration(context: Context) {
             }
 
             if (undeletedSources.isNotEmpty()) {
+                onProgress?.invoke(100, "ההעברה הושלמה (100%)")
                 return MigrationResult(
                     true,
                     "הקבצים החדשים הותקנו ואומתו, והמיקום החדש פעיל. " +
@@ -286,6 +313,7 @@ class TransitStorageMigration(context: Context) {
             }
 
             if (undeletedBackups.isNotEmpty()) {
+                onProgress?.invoke(100, "ההעברה הושלמה (100%)")
                 return MigrationResult(
                     true,
                     "ההעברה הושלמה והמקור נמחק. " +
@@ -294,6 +322,7 @@ class TransitStorageMigration(context: Context) {
                 )
             }
 
+            onProgress?.invoke(100, "ההעברה הושלמה בהצלחה! (100%)")
             MigrationResult(
                 true,
                 "ההעברה הושלמה. מאגר התחבורה, המפה וקובצי הניווט הועברו, " +
@@ -351,7 +380,11 @@ class TransitStorageMigration(context: Context) {
         return success
     }
 
-    private fun copyDirectory(source: File, destination: File) {
+    private fun copyDirectory(
+        source: File,
+        destination: File,
+        onBytesCopied: (Int) -> Unit
+    ) {
         check(source.isDirectory) { "תיקיית המקור אינה תקינה" }
         if (!destination.exists() && !destination.mkdirs()) {
             error("לא ניתן ליצור תיקיית יעד זמנית")
@@ -359,23 +392,26 @@ class TransitStorageMigration(context: Context) {
         source.listFiles()?.forEach { child ->
             val targetChild = File(destination, child.name)
             if (child.isDirectory) {
-                copyDirectory(child, targetChild)
+                copyDirectory(child, targetChild, onBytesCopied)
             } else {
-                copyFile(child, targetChild)
+                copyFile(child, targetChild, onBytesCopied)
             }
         }
     }
 
     private fun copyFile(
         source: File,
-        destination: File
+        destination: File,
+        onBytesCopied: (Int) -> Unit
     ) {
         FileInputStream(source).use { input ->
             FileOutputStream(destination).use { output ->
-                input.copyTo(
-                    output,
-                    bufferSize = 1024 * 1024
-                )
+                val buffer = ByteArray(512 * 1024)
+                var len: Int
+                while (input.read(buffer).also { len = it } != -1) {
+                    output.write(buffer, 0, len)
+                    onBytesCopied(len)
+                }
                 output.fd.sync()
             }
         }
