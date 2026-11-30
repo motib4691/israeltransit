@@ -11,6 +11,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -36,6 +38,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.maps.AddressSearchRepository
@@ -45,9 +50,13 @@ import il.co.israeltransit.offline.maps.TransitMyLocationControl
 import il.co.israeltransit.offline.routing.GraphHopperWalkingRouter
 import il.co.israeltransit.offline.routing.TransitRouteEngine
 import il.co.israeltransit.offline.schedule.TransitScheduleRepository
+import il.co.israeltransit.offline.ui.OperatorTheme
 import il.co.israeltransit.offline.ui.TransitLineBadge
+import il.co.israeltransit.offline.ui.WalkingPersonIcon
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -62,6 +71,15 @@ private data class PlannerSavedStop(
     val customName: String,
     val stopCode: String = stopId
 )
+
+private enum class SearchCategoryFilter(val label: String) {
+    ALL("הכל"),
+    BUS("🚏 אוטובוס"),
+    LIGHT_RAIL("🚊 רק\"ל"),
+    RAIL("🚆 רכבת"),
+    PLACE("🏙️ עיר/שכונה"),
+    STREET("🛣️ רחוב/כתובת")
+}
 
 private fun loadPlannerSavedStops(context: Context): List<PlannerSavedStop> {
     return try {
@@ -105,6 +123,14 @@ private fun toRouteEndpoint(stop: TransitRepository.TransitStop): TransitRouteEn
                 name = stop.name
             )
         }
+        stop.stopId.startsWith("place:") && stop.latitude != null && stop.longitude != null -> {
+            TransitRouteEngine.RouteEndpoint.Location(
+                name = stop.name,
+                latitude = stop.latitude,
+                longitude = stop.longitude,
+                maxWalkMeters = 1350.0
+            )
+        }
         stop.stopId.startsWith("coord:") && stop.latitude != null && stop.longitude != null -> {
             TransitRouteEngine.RouteEndpoint.Location(
                 name = stop.name,
@@ -119,7 +145,7 @@ private fun toRouteEndpoint(stop: TransitRepository.TransitStop): TransitRouteEn
     }
 }
 
-private fun addressToSyntheticStop(addr: AddressSearchRepository.AddressResult): TransitRepository.TransitStop {
+private fun addressToSyntheticStop(addr: AddressSearchRepository.AddressResult): Pair<TransitRepository.TransitStop, String> {
     if (addr.kind == AddressSearchRepository.ResultKind.CITY) {
         return TransitRepository.TransitStop(
             stopId = "city:${addr.title}",
@@ -127,7 +153,16 @@ private fun addressToSyntheticStop(addr: AddressSearchRepository.AddressResult):
             latitude = addr.latitude,
             longitude = addr.longitude,
             stopCode = ""
-        )
+        ) to "🏙️"
+    }
+    if (addr.kind == AddressSearchRepository.ResultKind.PLACE) {
+        return TransitRepository.TransitStop(
+            stopId = "place:${addr.latitude},${addr.longitude}",
+            name = addr.title,
+            latitude = addr.latitude,
+            longitude = addr.longitude,
+            stopCode = ""
+        ) to "🏘️"
     }
     val label = if (
         addr.subtitle.isNotBlank() &&
@@ -138,28 +173,58 @@ private fun addressToSyntheticStop(addr: AddressSearchRepository.AddressResult):
     } else {
         addr.title
     }
+    val icon = if (addr.kind == AddressSearchRepository.ResultKind.STREET) "🛣️" else "📍"
     return TransitRepository.TransitStop(
         stopId = "coord:${addr.latitude},${addr.longitude}",
         name = label,
         latitude = addr.latitude,
         longitude = addr.longitude,
         stopCode = ""
-    )
+    ) to icon
 }
 
 private fun dualGroupToAutoStop(group: TransitRepository.DualStopGroup): TransitRepository.TransitStop {
     val ids = listOfNotNull(group.stop1.stopId, group.stop2?.stopId).distinct()
+    val codes = listOfNotNull(group.stop1.stopCode.takeIf { it.isNotBlank() }, group.stop2?.stopCode?.takeIf { it.isNotBlank() })
+        .distinct()
+        .joinToString("/")
     return if (ids.size >= 2) {
         TransitRepository.TransitStop(
             stopId = "group:${ids.joinToString(",")}",
             name = group.baseName,
             latitude = group.stop1.latitude,
             longitude = group.stop1.longitude,
-            stopCode = "",
-            customName = group.customName
+            stopCode = codes,
+            customName = group.customName,
+            transportKind = group.stop1.transportKind
         )
     } else {
         group.stop1
+    }
+}
+
+private fun formatStopFieldDisplay(
+    stop: TransitRepository.TransitStop,
+    overrideSymbol: String? = null
+): String {
+    return when {
+        stop.stopId.startsWith("city:") -> "🏙️ ${stop.name}"
+        stop.stopId.startsWith("place:") -> "${overrideSymbol ?: "🏘️"} ${stop.name}"
+        stop.stopId.startsWith("coord:") -> "${overrideSymbol ?: "📍"} ${stop.name}"
+        else -> {
+            val symbol = overrideSymbol ?: OperatorTheme.getStopKindSymbol(stop.transportKind)
+            val codePart = stop.stopCode.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            "$symbol ${stop.name}$codePart"
+        }
+    }
+}
+
+private fun addressKindIcon(kind: AddressSearchRepository.ResultKind): String {
+    return when (kind) {
+        AddressSearchRepository.ResultKind.CITY -> "🏙️"
+        AddressSearchRepository.ResultKind.PLACE -> "🏘️"
+        AddressSearchRepository.ResultKind.STREET -> "🛣️"
+        AddressSearchRepository.ResultKind.ADDRESS -> "📍"
     }
 }
 
@@ -171,6 +236,7 @@ private fun StopSearchResultCard(
     onSelectSpecific: (TransitRepository.TransitStop) -> Unit
 ) {
     val hasDual = group.stop2 != null
+    val stopIcon = OperatorTheme.getStopKindSymbol(group.stop1.transportKind)
     var expanded by remember(group.stop1.stopId, group.stop2?.stopId) { mutableStateOf(false) }
 
     Card(
@@ -202,15 +268,22 @@ private fun StopSearchResultCard(
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 14.sp
                         )
-                        Text(group.baseName, fontSize = 12.sp)
+                        Text("$stopIcon ${group.baseName}", fontSize = 12.sp)
                     } else {
-                        Text("🚏 ${group.baseName}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("$stopIcon ${group.baseName}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
 
                     if (!hasDual) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             stringResource(R.string.ui_cbe9f7, group.stop1.stopCode),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            "תחנה דו-כיוונית (${group.stop1.stopCode}/${group.stop2?.stopCode})",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.outline
                         )
@@ -226,8 +299,8 @@ private fun StopSearchResultCard(
                     ) {
                         Text(
                             text = if (expanded) "▴" else "▾",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         )
                     }
                 }
@@ -273,6 +346,22 @@ private fun StopSearchResultCard(
 }
 
 private val plannerTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val plannerDateFormatter = DateTimeFormatter.ofPattern("dd/MM")
+
+private fun formatCountdownLabel(now: LocalDateTime, departureAt: LocalDateTime): String {
+    val mins = Duration.between(now, departureAt).toMinutes()
+    if (mins < 0) return "יוצא כעת"
+    if (mins == 0L) return "יוצא כעת"
+    if (mins < 60L) return "עוד $mins דקות"
+    val hours = mins / 60L
+    val remMins = mins % 60L
+    return when {
+        hours < 12L -> if (remMins == 0L) "עוד $hours שעות" else "עוד $hours ש' ו-$remMins דק'"
+        departureAt.toLocalDate() == now.toLocalDate().plusDays(1) ->
+            "מחר ב-${departureAt.format(plannerTimeFormatter)}"
+        else -> "ב-${departureAt.format(plannerDateFormatter)} ${departureAt.format(plannerTimeFormatter)}"
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -284,6 +373,7 @@ fun RoutePlannerScreen(
     onClearInitialStops: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val database = remember(context) { TransitDatabase(context) }
@@ -293,13 +383,14 @@ fun RoutePlannerScreen(
     val routeEngine = remember(database, walkingRouter) { TransitRouteEngine(database, walkingRouter) }
     val scheduleRepo = remember(database) { TransitScheduleRepository(database) }
     val mapStorage = remember(context) { OfflineMapStorage(context) }
-    val settings = remember(context) { TransitSettings(context) }
+    var settingsVersion by remember { mutableIntStateOf(0) }
+    val settings = remember(context, settingsVersion) { TransitSettings(context) }
     val locationControl = remember(context) { TransitMyLocationControl(context) }
 
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    val savedStops = remember(context) { loadPlannerSavedStops(context) }
+    val savedStops = remember(context, settingsVersion) { loadPlannerSavedStops(context) }
     val savedRefs = remember(savedStops) {
         savedStops.map {
             TransitRepository.SavedStopRef(
@@ -310,16 +401,25 @@ fun RoutePlannerScreen(
         }
     }
 
-    var originQuery by remember { mutableStateOf(initialOrigin?.name.orEmpty()) }
-    var destinationQuery by remember { mutableStateOf(initialDestination?.name.orEmpty()) }
+    var selectedOrigin by remember { mutableStateOf(initialOrigin) }
+    var selectedDestination by remember { mutableStateOf(initialDestination) }
+    var selectedOriginLabel by remember {
+        mutableStateOf(initialOrigin?.let { formatStopFieldDisplay(it) }.orEmpty())
+    }
+    var selectedDestinationLabel by remember {
+        mutableStateOf(initialDestination?.let { formatStopFieldDisplay(it) }.orEmpty())
+    }
+
+    var originQuery by remember { mutableStateOf(selectedOriginLabel) }
+    var destinationQuery by remember { mutableStateOf(selectedDestinationLabel) }
 
     var originStopResults by remember { mutableStateOf(emptyList<TransitRepository.DualStopGroup>()) }
     var originAddressResults by remember { mutableStateOf(emptyList<AddressSearchRepository.AddressResult>()) }
     var destinationStopResults by remember { mutableStateOf(emptyList<TransitRepository.DualStopGroup>()) }
     var destinationAddressResults by remember { mutableStateOf(emptyList<AddressSearchRepository.AddressResult>()) }
 
-    var selectedOrigin by remember { mutableStateOf(initialOrigin) }
-    var selectedDestination by remember { mutableStateOf(initialDestination) }
+    var originCategoryFilter by remember { mutableStateOf(SearchCategoryFilter.ALL) }
+    var destCategoryFilter by remember { mutableStateOf(SearchCategoryFilter.ALL) }
 
     var activeField by remember {
         mutableStateOf(if (focusDestinationInitially || initialOrigin != null) "destination" else "origin")
@@ -332,6 +432,9 @@ fun RoutePlannerScreen(
     var routeResult by remember { mutableStateOf<TransitRouteEngine.SearchResult?>(null) }
     var timeMode by remember { mutableStateOf(RouteTimeMode.NOW) }
     var departureTime by remember { mutableStateOf(LocalDateTime.now()) }
+    var currentNow by remember { mutableStateOf(LocalDateTime.now()) }
+    var lastSearchExecutedAt by remember { mutableStateOf<LocalDateTime?>(null) }
+    var activeSearchJob by remember { mutableStateOf<Job?>(null) }
 
     var expandedJourneyIndex by remember { mutableIntStateOf(-1) }
     var detailedJourney by remember { mutableStateOf<TransitRouteEngine.Journey?>(null) }
@@ -340,17 +443,23 @@ fun RoutePlannerScreen(
     var showMapNotInstalledDialog by remember { mutableStateOf(false) }
 
     var searchCardTopY by remember { mutableIntStateOf(0) }
-    var originSectionOffsetY by remember { mutableIntStateOf(0) }
     var destSectionOffsetY by remember { mutableIntStateOf(0) }
 
     val originFocusRequester = remember { FocusRequester() }
     val destFocusRequester = remember { FocusRequester() }
 
-    fun searchRoute(overrideMode: RouteTimeMode = timeMode, overrideTime: LocalDateTime = departureTime) {
+    val isCompact = settings.densityMode == AppDensityMode.COMPACT
+    val cardPad = if (isCompact) 10.dp else 14.dp
+
+    fun searchRoute(
+        overrideMode: RouteTimeMode = timeMode,
+        overrideTime: LocalDateTime = departureTime,
+        silent: Boolean = false
+    ) {
         val origin = selectedOrigin ?: return
         val destination = selectedDestination ?: return
 
-        if (origin.stopId == destination.stopId || calculating) return
+        if (origin.stopId == destination.stopId) return
 
         val queryTime = if (overrideMode == RouteTimeMode.NOW) {
             LocalDateTime.now().also { departureTime = it }
@@ -359,11 +468,17 @@ fun RoutePlannerScreen(
         }
         val isCityToCity = origin.stopId.startsWith("city:") && destination.stopId.startsWith("city:")
 
-        calculating = true
-        routeResult = null
-        expandedJourneyIndex = -1
+        activeSearchJob?.cancel()
+        if (!silent) {
+            calculating = true
+            routeResult = null
+            expandedJourneyIndex = -1
+        }
 
-        scope.launch {
+        val maxWait = if (settings.maxTransferWaitEnabled) settings.maxTransferWaitMinutes.toLong() else null
+        val sortPref = settings.routeSortPreference
+
+        activeSearchJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
                 routeEngine.findJourneys(
                     origin = toRouteEndpoint(origin),
@@ -374,11 +489,25 @@ fun RoutePlannerScreen(
                     allowWalkingTransfers = settings.allowWalkingTransfers,
                     maxResults = if (isCityToCity) 10 else 5,
                     transitModePreference = settings.transitModePreference,
-                    isArriveBy = (overrideMode == RouteTimeMode.ARRIVE_BY)
+                    isArriveBy = (overrideMode == RouteTimeMode.ARRIVE_BY),
+                    maxTransferWaitMinutes = maxWait,
+                    routeSortPreference = sortPref
                 )
             }
-            routeResult = result
+            if (!silent || result.journeys.isNotEmpty() || result.error != null) {
+                routeResult = result
+            }
+            currentNow = LocalDateTime.now()
+            lastSearchExecutedAt = currentNow
             calculating = false
+        }
+    }
+
+    fun scrollToDestinationField() {
+        scope.launch {
+            delay(70)
+            val targetY = (searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0)
+            scrollState.animateScrollTo(targetY)
         }
     }
 
@@ -388,36 +517,74 @@ fun RoutePlannerScreen(
             keyboardController?.hide()
         } else if (focusDestinationInitially || initialOrigin != null) {
             destFocusRequester.requestFocus()
-            delay(80)
-            scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
+            scrollToDestinationField()
         } else {
             originFocusRequester.requestFocus()
         }
     }
 
-    // גלילה אוטומטית לשדה הפעיל בראש המסך בזמן הקלדה כדי שיוצגו תוצאות מעל המקלדת
-    LaunchedEffect(
-        activeField,
-        originQuery,
-        destinationQuery,
-        selectedOrigin,
-        selectedDestination,
-        originStopResults,
-        originAddressResults,
-        destinationStopResults,
-        destinationAddressResults,
-        searchCardTopY,
-        originSectionOffsetY,
-        destSectionOffsetY
-    ) {
-        if (activeField == "destination" && selectedDestination == null && destinationQuery.isNotEmpty()) {
-            delay(60)
-            val targetY = (searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0)
-            scrollState.animateScrollTo(targetY)
-        } else if (activeField == "origin" && selectedOrigin == null && originQuery.isNotEmpty()) {
-            delay(60)
-            val targetY = (searchCardTopY + originSectionOffsetY - 8).coerceAtLeast(0)
-            scrollState.animateScrollTo(targetY)
+    // רענון כשחוזרים מפרטי המסלול או כשחוזרים לאפליקציה
+    LaunchedEffect(detailedJourney) {
+        if (detailedJourney == null && selectedOrigin != null && selectedDestination != null) {
+            if (timeMode == RouteTimeMode.NOW || timeMode == RouteTimeMode.ARRIVE_BY) {
+                val now = LocalDateTime.now()
+                currentNow = now
+                val lastAt = lastSearchExecutedAt
+                val existing = routeResult
+                val anyExpired = existing?.journeys?.any { it.departureAt.isBefore(now) } == true
+                val stale = lastAt == null || Duration.between(lastAt, now).seconds >= 30
+                if (anyExpired || stale) {
+                    searchRoute(silent = existing != null)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, timeMode, selectedOrigin, selectedDestination) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                settingsVersion++
+                val now = LocalDateTime.now()
+                currentNow = now
+                if (detailedJourney == null && pickingOnMapForField == null &&
+                    selectedOrigin != null && selectedDestination != null &&
+                    (timeMode == RouteTimeMode.NOW || timeMode == RouteTimeMode.ARRIVE_BY)
+                ) {
+                    val lastAt = lastSearchExecutedAt
+                    val anyExpired = routeResult?.journeys?.any { it.departureAt.isBefore(now) } == true
+                    if (anyExpired || lastAt == null || Duration.between(lastAt, now).seconds >= 30) {
+                        searchRoute(silent = routeResult != null)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // עדכון אוטומטי כל ~30 שניות במצב 'עכשיו' או 'שעת הגעה' בלבד (במצב 'שעת יציאה' לא מעדכנים)
+    LaunchedEffect(timeMode, detailedJourney, pickingOnMapForField, selectedOrigin, selectedDestination) {
+        if ((timeMode != RouteTimeMode.NOW && timeMode != RouteTimeMode.ARRIVE_BY) ||
+            detailedJourney != null || pickingOnMapForField != null ||
+            selectedOrigin == null || selectedDestination == null
+        ) {
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            delay(30_000L)
+            val now = LocalDateTime.now()
+            currentNow = now
+            if (timeMode == RouteTimeMode.NOW) {
+                departureTime = now
+            }
+            val res = routeResult
+            val firstJourney = res?.journeys?.firstOrNull()
+            val firstExpired = firstJourney != null && firstJourney.departureAt.isBefore(now)
+            val lastAt = lastSearchExecutedAt
+            val passedMinute = lastAt == null || Duration.between(lastAt, now).seconds >= 55
+            if (firstExpired || (passedMinute && res?.journeys?.any { Duration.between(now, it.departureAt).toMinutes() <= 0 } == true)) {
+                searchRoute(silent = true)
+            }
         }
     }
 
@@ -433,8 +600,10 @@ fun RoutePlannerScreen(
                 }
 
                 if (nearest != null) {
+                    val formatted = formatStopFieldDisplay(nearest)
                     selectedOrigin = nearest
-                    originQuery = nearest.name
+                    selectedOriginLabel = formatted
+                    originQuery = formatted
                     originStopResults = emptyList()
                     originAddressResults = emptyList()
                     activeField = "destination"
@@ -445,27 +614,28 @@ fun RoutePlannerScreen(
                         Toast.LENGTH_SHORT
                     ).show()
                     destFocusRequester.requestFocus()
-                    delay(80)
-                    scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
+                    scrollToDestinationField()
                 } else {
                     val label = withContext(Dispatchers.IO) {
                         addressRepository.findNearestPlaceLabel(loc.latitude, loc.longitude)
                     } ?: "המיקום הנוכחי שלי"
-                    selectedOrigin = TransitRepository.TransitStop(
+                    val locStop = TransitRepository.TransitStop(
                         stopId = "coord:${loc.latitude},${loc.longitude}",
                         name = label,
                         latitude = loc.latitude,
                         longitude = loc.longitude,
                         stopCode = ""
                     )
-                    originQuery = label
+                    val formatted = formatStopFieldDisplay(locStop, "📍")
+                    selectedOrigin = locStop
+                    selectedOriginLabel = formatted
+                    originQuery = formatted
                     originStopResults = emptyList()
                     originAddressResults = emptyList()
                     activeField = "destination"
                     routeResult = null
                     destFocusRequester.requestFocus()
-                    delay(80)
-                    scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
+                    scrollToDestinationField()
                 }
             }.onFailure {
                 Toast.makeText(
@@ -496,15 +666,19 @@ fun RoutePlannerScreen(
 
     LaunchedEffect(initialOrigin, initialDestination) {
         if (initialOrigin != null) {
+            val formatted = formatStopFieldDisplay(initialOrigin)
             selectedOrigin = initialOrigin
-            originQuery = initialOrigin.name
+            selectedOriginLabel = formatted
+            originQuery = formatted
             originStopResults = emptyList()
             originAddressResults = emptyList()
             activeField = "destination"
         }
         if (initialDestination != null) {
+            val formatted = formatStopFieldDisplay(initialDestination)
             selectedDestination = initialDestination
-            destinationQuery = initialDestination.name
+            selectedDestinationLabel = formatted
+            destinationQuery = formatted
             destinationStopResults = emptyList()
             destinationAddressResults = emptyList()
         }
@@ -514,42 +688,48 @@ fun RoutePlannerScreen(
         }
     }
 
-    // חיפוש מוצא משולב (כתובות + תחנות)
-    LaunchedEffect(originQuery, activeField) {
+    // חיפוש מוצא משולב (כתובות + תחנות, ללא מגבלת 5 תוצאות, עם עיר מגורים מועדפת)
+    LaunchedEffect(originQuery, activeField, settings.homeCity) {
         if (activeField != "origin") return@LaunchedEffect
         val value = originQuery.trim()
-        if (value.isEmpty() || (selectedOrigin != null && value == selectedOrigin?.name)) {
+        if (value.isEmpty() || (selectedOrigin != null && value == selectedOriginLabel)) {
             originStopResults = emptyList()
             originAddressResults = emptyList()
+            originCategoryFilter = SearchCategoryFilter.ALL
         } else {
             delay(200)
             searching = true
+            val homeCity = settings.homeCity
             val (stops, addrs) = withContext(Dispatchers.IO) {
-                repository.searchGroupedStops(value, 20, savedRefs) to
-                    addressRepository.search(value, 15)
+                repository.searchGroupedStops(value, 45, savedRefs, homeCity) to
+                    addressRepository.search(value, 40, homeCity)
             }
             originStopResults = stops
             originAddressResults = addrs
+            originCategoryFilter = SearchCategoryFilter.ALL
             searching = false
         }
     }
 
-    // חיפוש יעד משולב (כתובות + תחנות)
-    LaunchedEffect(destinationQuery, activeField) {
+    // חיפוש יעד משולב
+    LaunchedEffect(destinationQuery, activeField, settings.homeCity) {
         if (activeField != "destination") return@LaunchedEffect
         val value = destinationQuery.trim()
-        if (value.isEmpty() || (selectedDestination != null && value == selectedDestination?.name)) {
+        if (value.isEmpty() || (selectedDestination != null && value == selectedDestinationLabel)) {
             destinationStopResults = emptyList()
             destinationAddressResults = emptyList()
+            destCategoryFilter = SearchCategoryFilter.ALL
         } else {
             delay(200)
             searching = true
+            val homeCity = settings.homeCity
             val (stops, addrs) = withContext(Dispatchers.IO) {
-                repository.searchGroupedStops(value, 20, savedRefs) to
-                    addressRepository.search(value, 15)
+                repository.searchGroupedStops(value, 45, savedRefs, homeCity) to
+                    addressRepository.search(value, 40, homeCity)
             }
             destinationStopResults = stops
             destinationAddressResults = addrs
+            destCategoryFilter = SearchCategoryFilter.ALL
             searching = false
         }
     }
@@ -565,7 +745,6 @@ fun RoutePlannerScreen(
         pickingOnMapForField = null
     }
 
-    // בחירת תחנה או נקודה על המפה (הודעת ההוראות מופיעה למעלה ולא מסתירה את האישור בתחתית)
     if (pickingOnMapForField != null) {
         if (!mapStorage.isMapAvailable()) {
             pickingOnMapForField = null
@@ -583,8 +762,10 @@ fun RoutePlannerScreen(
                 modifier = Modifier.fillMaxSize(),
                 onPlanRouteFrom = if (targetField == "origin") {
                     { picked ->
+                        val formatted = formatStopFieldDisplay(picked)
                         selectedOrigin = picked
-                        originQuery = picked.name
+                        selectedOriginLabel = formatted
+                        originQuery = formatted
                         originStopResults = emptyList()
                         originAddressResults = emptyList()
                         pickingOnMapForField = null
@@ -594,8 +775,10 @@ fun RoutePlannerScreen(
                 } else null,
                 onPlanRouteTo = if (targetField == "destination") {
                     { picked ->
+                        val formatted = formatStopFieldDisplay(picked)
                         selectedDestination = picked
-                        destinationQuery = picked.name
+                        selectedDestinationLabel = formatted
+                        destinationQuery = formatted
                         destinationStopResults = emptyList()
                         destinationAddressResults = emptyList()
                         pickingOnMapForField = null
@@ -610,7 +793,6 @@ fun RoutePlannerScreen(
         }
     }
 
-    // מסך פירוט מסלול מלא נפרד
     if (detailedJourney != null) {
         JourneyDetailsScreen(
             journey = detailedJourney!!,
@@ -635,19 +817,125 @@ fun RoutePlannerScreen(
         )
     }
 
+    @Composable
+    fun SearchResultsPanel(
+        addrs: List<AddressSearchRepository.AddressResult>,
+        stops: List<TransitRepository.DualStopGroup>,
+        activeFilter: SearchCategoryFilter,
+        onFilterChange: (SearchCategoryFilter) -> Unit,
+        onSelectAddress: (AddressSearchRepository.AddressResult) -> Unit,
+        onSelectStop: (TransitRepository.TransitStop) -> Unit
+    ) {
+        val placeAddrs = remember(addrs) {
+            addrs.filter { it.kind == AddressSearchRepository.ResultKind.CITY || it.kind == AddressSearchRepository.ResultKind.PLACE }
+        }
+        val streetAddrs = remember(addrs) {
+            addrs.filter { it.kind == AddressSearchRepository.ResultKind.STREET || it.kind == AddressSearchRepository.ResultKind.ADDRESS }
+        }
+        val busStops = remember(stops) { stops.filter { it.stop1.transportKind == TransitRepository.StopTransportKind.BUS } }
+        val lightRailStops = remember(stops) { stops.filter { it.stop1.transportKind == TransitRepository.StopTransportKind.LIGHT_RAIL } }
+        val railStops = remember(stops) { stops.filter { it.stop1.transportKind == TransitRepository.StopTransportKind.RAIL } }
+
+        val availableFilters = buildList {
+            add(SearchCategoryFilter.ALL to (addrs.size + stops.size))
+            if (busStops.isNotEmpty()) add(SearchCategoryFilter.BUS to busStops.size)
+            if (lightRailStops.isNotEmpty()) add(SearchCategoryFilter.LIGHT_RAIL to lightRailStops.size)
+            if (railStops.isNotEmpty()) add(SearchCategoryFilter.RAIL to railStops.size)
+            if (placeAddrs.isNotEmpty()) add(SearchCategoryFilter.PLACE to placeAddrs.size)
+            if (streetAddrs.isNotEmpty()) add(SearchCategoryFilter.STREET to streetAddrs.size)
+        }
+
+        if (availableFilters.size > 2) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(availableFilters) { (filter, count) ->
+                    FilterChip(
+                        selected = activeFilter == filter,
+                        onClick = { onFilterChange(filter) },
+                        label = {
+                            Text(
+                                text = "${filter.label} ($count)",
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(30.dp)
+                    )
+                }
+            }
+        }
+
+        val visibleAddrs = when (activeFilter) {
+            SearchCategoryFilter.ALL -> addrs
+            SearchCategoryFilter.PLACE -> placeAddrs
+            SearchCategoryFilter.STREET -> streetAddrs
+            else -> emptyList()
+        }
+        val visibleStops = when (activeFilter) {
+            SearchCategoryFilter.ALL -> stops
+            SearchCategoryFilter.BUS -> busStops
+            SearchCategoryFilter.LIGHT_RAIL -> lightRailStops
+            SearchCategoryFilter.RAIL -> railStops
+            else -> emptyList()
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 310.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            visibleAddrs.forEach { addr ->
+                val icon = addressKindIcon(addr.kind)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectAddress(addr) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(icon, fontSize = 16.sp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(addr.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(addr.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            visibleStops.forEach { group ->
+                StopSearchResultCard(
+                    group = group,
+                    onSelectAuto = onSelectStop,
+                    onSelectSpecific = onSelectStop
+                )
+            }
+        }
+    }
+
     val isTypingActive = (activeField == "destination" && selectedDestination == null && destinationQuery.isNotEmpty()) ||
         (activeField == "origin" && selectedOrigin == null && originQuery.isNotEmpty())
 
-    // מסך תכנון מסלול ראשי
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
             .verticalScroll(scrollState)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // כותרת עליונה + כפתור חזרה למסך הבית
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -672,7 +960,7 @@ fun RoutePlannerScreen(
             }
         }
 
-        // כרטיס שדות החיפוש המאוחד
+        // כרטיס שדות החיפוש המאוחד (מוצא ויעד צמודים עם כפתור החלפה באמצע)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -688,17 +976,12 @@ fun RoutePlannerScreen(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // כותרת מוצא + GPS
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onGloballyPositioned { coords ->
-                            originSectionOffsetY = coords.positionInParent().y.roundToInt()
-                        },
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(stringResource(R.string.ui_0b8eef), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(stringResource(R.string.ui_0b8eef), fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                     FilledTonalButton(
                         onClick = {
                             val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -708,7 +991,7 @@ fun RoutePlannerScreen(
                         },
                         enabled = !detectingLocation,
                         shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(30.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
                         Text(if (detectingLocation) "מאתר..." else "📍 המיקום שלי", fontSize = 11.sp, maxLines = 1, softWrap = false)
@@ -726,6 +1009,7 @@ fun RoutePlannerScreen(
                         onValueChange = {
                             originQuery = it
                             selectedOrigin = null
+                            selectedOriginLabel = ""
                             activeField = "origin"
                             routeResult = null
                         },
@@ -735,7 +1019,7 @@ fun RoutePlannerScreen(
                             .onFocusChanged { if (it.isFocused) activeField = "origin" },
                         label = {
                             Text(
-                                stringResource(R.string.ui_290c39),
+                                "הקלד מוצא",
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -745,17 +1029,18 @@ fun RoutePlannerScreen(
                         shape = RoundedCornerShape(12.dp),
                         trailingIcon = {
                             if (originQuery.isNotEmpty()) {
-                                IconButton(onClick = { originQuery = ""; selectedOrigin = null }) { Text("✕") }
+                                IconButton(onClick = {
+                                    originQuery = ""
+                                    selectedOrigin = null
+                                    selectedOriginLabel = ""
+                                }) { Text("✕") }
                             }
                         },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         keyboardActions = KeyboardActions(onNext = {
                             activeField = "destination"
                             destFocusRequester.requestFocus()
-                            scope.launch {
-                                delay(60)
-                                scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
-                            }
+                            scrollToDestinationField()
                         })
                     )
 
@@ -768,72 +1053,46 @@ fun RoutePlannerScreen(
                     }
                 }
 
-                // תוצאות חיפוש מוצא (רחובות/כתובות/ערים + תחנות)
                 if (activeField == "origin" && (originAddressResults.isNotEmpty() || originStopResults.isNotEmpty())) {
-                    originAddressResults.take(5).forEach { addr ->
-                        val synthetic = addressToSyntheticStop(addr)
-                        val icon = when (addr.kind) {
-                            AddressSearchRepository.ResultKind.CITY,
-                            AddressSearchRepository.ResultKind.PLACE -> "🏙️"
-                            AddressSearchRepository.ResultKind.STREET -> "🛣️"
-                            AddressSearchRepository.ResultKind.ADDRESS -> "📍"
-                        }
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selectedOrigin = synthetic
-                                    originQuery = synthetic.name
-                                    originStopResults = emptyList()
-                                    originAddressResults = emptyList()
-                                    activeField = "destination"
-                                    destFocusRequester.requestFocus()
-                                    scope.launch {
-                                        delay(60)
-                                        scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
-                                    }
-                                },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(icon, fontSize = 16.sp)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(addr.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(addr.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-
-                    originStopResults.take(5).forEach { group ->
-                        val selectStopAction: (TransitRepository.TransitStop) -> Unit = { chosenStop ->
-                            selectedOrigin = chosenStop
-                            originQuery = chosenStop.name
+                    SearchResultsPanel(
+                        addrs = originAddressResults,
+                        stops = originStopResults,
+                        activeFilter = originCategoryFilter,
+                        onFilterChange = { originCategoryFilter = it },
+                        onSelectAddress = { addr ->
+                            val (synthetic, icon) = addressToSyntheticStop(addr)
+                            val formatted = formatStopFieldDisplay(synthetic, icon)
+                            selectedOrigin = synthetic
+                            selectedOriginLabel = formatted
+                            originQuery = formatted
                             originStopResults = emptyList()
                             originAddressResults = emptyList()
                             activeField = "destination"
                             destFocusRequester.requestFocus()
-                            scope.launch {
-                                delay(60)
-                                scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
-                            }
+                            scrollToDestinationField()
+                        },
+                        onSelectStop = { chosenStop ->
+                            val formatted = formatStopFieldDisplay(chosenStop)
+                            selectedOrigin = chosenStop
+                            selectedOriginLabel = formatted
+                            originQuery = formatted
+                            originStopResults = emptyList()
+                            originAddressResults = emptyList()
+                            activeField = "destination"
+                            destFocusRequester.requestFocus()
+                            scrollToDestinationField()
                         }
-                        StopSearchResultCard(
-                            group = group,
-                            onSelectAuto = selectStopAction,
-                            onSelectSpecific = selectStopAction
-                        )
-                    }
+                    )
                 }
 
-                // כפתור החלפת מוצא ויעד קומפקטי וצמוד בין שני השדות
+                // כפתור החלפת מוצא ויעד צמוד ישירות בין שתי השדות
                 Box(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 1.dp)
+                        .onGloballyPositioned { coords ->
+                            destSectionOffsetY = coords.positionInParent().y.roundToInt()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     HorizontalDivider(
@@ -845,10 +1104,15 @@ fun RoutePlannerScreen(
                     FilledTonalButton(
                         onClick = {
                             val oldOrig = selectedOrigin
+                            val oldOrigLabel = selectedOriginLabel
                             val oldOrigQ = originQuery
+
                             selectedOrigin = selectedDestination
+                            selectedOriginLabel = selectedDestinationLabel
                             originQuery = destinationQuery
+
                             selectedDestination = oldOrig
+                            selectedDestinationLabel = oldOrigLabel
                             destinationQuery = oldOrigQ
 
                             originStopResults = emptyList()
@@ -862,7 +1126,7 @@ fun RoutePlannerScreen(
                             }
                         },
                         shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.height(30.dp),
+                        modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -883,17 +1147,7 @@ fun RoutePlannerScreen(
                     }
                 }
 
-                // כותרת יעד
-                Text(
-                    stringResource(R.string.ui_83ab34),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.onGloballyPositioned { coords ->
-                        destSectionOffsetY = coords.positionInParent().y.roundToInt()
-                    }
-                )
-
-                // שדה יעד
+                // שדה יעד (צמוד ישירות לכפתור ההחלפה)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -904,6 +1158,7 @@ fun RoutePlannerScreen(
                         onValueChange = {
                             destinationQuery = it
                             selectedDestination = null
+                            selectedDestinationLabel = ""
                             activeField = "destination"
                             routeResult = null
                         },
@@ -913,15 +1168,12 @@ fun RoutePlannerScreen(
                             .onFocusChanged {
                                 if (it.isFocused) {
                                     activeField = "destination"
-                                    scope.launch {
-                                        delay(60)
-                                        scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
-                                    }
+                                    scrollToDestinationField()
                                 }
                             },
                         label = {
                             Text(
-                                stringResource(R.string.ui_17e0c1),
+                                "הקלד יעד",
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -931,23 +1183,31 @@ fun RoutePlannerScreen(
                         shape = RoundedCornerShape(12.dp),
                         trailingIcon = {
                             if (destinationQuery.isNotEmpty()) {
-                                IconButton(onClick = { destinationQuery = ""; selectedDestination = null }) { Text("✕") }
+                                IconButton(onClick = {
+                                    destinationQuery = ""
+                                    selectedDestination = null
+                                    selectedDestinationLabel = ""
+                                }) { Text("✕") }
                             }
                         },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = {
                             keyboardController?.hide()
                             if (selectedDestination == null) {
-                                val firstAddr = destinationAddressResults.firstOrNull()
                                 val firstStop = destinationStopResults.firstOrNull()
+                                val firstAddr = destinationAddressResults.firstOrNull()
                                 if (firstStop != null) {
                                     val autoStop = dualGroupToAutoStop(firstStop)
+                                    val formatted = formatStopFieldDisplay(autoStop)
                                     selectedDestination = autoStop
-                                    destinationQuery = autoStop.name
+                                    selectedDestinationLabel = formatted
+                                    destinationQuery = formatted
                                 } else if (firstAddr != null) {
-                                    val synthetic = addressToSyntheticStop(firstAddr)
+                                    val (synthetic, icon) = addressToSyntheticStop(firstAddr)
+                                    val formatted = formatStopFieldDisplay(synthetic, icon)
                                     selectedDestination = synthetic
-                                    destinationQuery = synthetic.name
+                                    selectedDestinationLabel = formatted
+                                    destinationQuery = formatted
                                 }
                                 destinationStopResults = emptyList()
                                 destinationAddressResults = emptyList()
@@ -965,64 +1225,47 @@ fun RoutePlannerScreen(
                     }
                 }
 
-                // תוצאות חיפוש יעד (רחובות/כתובות/ערים + תחנות)
                 if (activeField == "destination" && (destinationAddressResults.isNotEmpty() || destinationStopResults.isNotEmpty())) {
-                    destinationAddressResults.take(5).forEach { addr ->
-                        val synthetic = addressToSyntheticStop(addr)
-                        val icon = when (addr.kind) {
-                            AddressSearchRepository.ResultKind.CITY,
-                            AddressSearchRepository.ResultKind.PLACE -> "🏙️"
-                            AddressSearchRepository.ResultKind.STREET -> "🛣️"
-                            AddressSearchRepository.ResultKind.ADDRESS -> "📍"
-                        }
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selectedDestination = synthetic
-                                    destinationQuery = synthetic.name
-                                    destinationStopResults = emptyList()
-                                    destinationAddressResults = emptyList()
-                                    keyboardController?.hide()
-                                    searchRoute()
-                                },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(icon, fontSize = 16.sp)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(addr.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(addr.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-
-                    destinationStopResults.take(5).forEach { group ->
-                        val selectDestAction: (TransitRepository.TransitStop) -> Unit = { chosenStop ->
+                    SearchResultsPanel(
+                        addrs = destinationAddressResults,
+                        stops = destinationStopResults,
+                        activeFilter = destCategoryFilter,
+                        onFilterChange = { destCategoryFilter = it },
+                        onSelectAddress = { addr ->
+                            val (synthetic, icon) = addressToSyntheticStop(addr)
+                            val formatted = formatStopFieldDisplay(synthetic, icon)
+                            selectedDestination = synthetic
+                            selectedDestinationLabel = formatted
+                            destinationQuery = formatted
+                            destinationStopResults = emptyList()
+                            destinationAddressResults = emptyList()
+                            keyboardController?.hide()
+                            searchRoute()
+                        },
+                        onSelectStop = { chosenStop ->
+                            val formatted = formatStopFieldDisplay(chosenStop)
                             selectedDestination = chosenStop
-                            destinationQuery = chosenStop.name
+                            selectedDestinationLabel = formatted
+                            destinationQuery = formatted
                             destinationStopResults = emptyList()
                             destinationAddressResults = emptyList()
                             keyboardController?.hide()
                             searchRoute()
                         }
-                        StopSearchResultCard(
-                            group = group,
-                            onSelectAuto = selectDestAction,
-                            onSelectSpecific = selectDestAction
-                        )
-                    }
+                    )
                 }
+
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "הקלד שם/מספר תחנה, כתובת או שם עיר, ובחר מהרשימה את העיר, הרחוב או התחנה הרצויה. בבחירת שם תחנה עם שתי כיוונים המסלול יתוכנן לפי התחנה המתאימה לכיוון הנסיעה",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
-        // תחנות שמורות אישיות
         if (savedStops.isNotEmpty()) {
             Text(stringResource(R.string.ui_cd78bd), fontWeight = FontWeight.Bold, fontSize = 13.sp)
             FlowRow(
@@ -1038,20 +1281,20 @@ fun RoutePlannerScreen(
                         modifier = Modifier
                             .clickable {
                                 val s = TransitRepository.TransitStop(saved.stopId, saved.stopName, null, null, saved.stopCode, saved.customName)
+                                val formatted = formatStopFieldDisplay(s)
                                 if (activeField == "origin") {
                                     selectedOrigin = s
-                                    originQuery = s.name
+                                    selectedOriginLabel = formatted
+                                    originQuery = formatted
                                     originStopResults = emptyList()
                                     originAddressResults = emptyList()
                                     activeField = "destination"
                                     destFocusRequester.requestFocus()
-                                    scope.launch {
-                                        delay(60)
-                                        scrollState.animateScrollTo((searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0))
-                                    }
+                                    scrollToDestinationField()
                                 } else {
                                     selectedDestination = s
-                                    destinationQuery = s.name
+                                    selectedDestinationLabel = formatted
+                                    destinationQuery = formatted
                                     destinationStopResults = emptyList()
                                     destinationAddressResults = emptyList()
                                     keyboardController?.hide()
@@ -1079,7 +1322,11 @@ fun RoutePlannerScreen(
             value = departureTime,
             onModeChange = { newMode ->
                 timeMode = newMode
-                routeResult = null
+                if (selectedOrigin != null && selectedDestination != null && selectedOrigin?.stopId != selectedDestination?.stopId) {
+                    searchRoute(overrideMode = newMode, overrideTime = departureTime)
+                } else {
+                    routeResult = null
+                }
             },
             onValueChange = { newValue ->
                 departureTime = newValue
@@ -1093,6 +1340,7 @@ fun RoutePlannerScreen(
                 val now = LocalDateTime.now()
                 timeMode = RouteTimeMode.NOW
                 departureTime = now
+                currentNow = now
                 if (selectedOrigin != null && selectedDestination != null && selectedOrigin?.stopId != selectedDestination?.stopId) {
                     searchRoute(overrideMode = RouteTimeMode.NOW, overrideTime = now)
                 } else {
@@ -1120,7 +1368,6 @@ fun RoutePlannerScreen(
             }
         }
 
-        // תוצאות חיפוש
         routeResult?.let { res ->
             if (res.error != null) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
@@ -1151,16 +1398,20 @@ fun RoutePlannerScreen(
 
                 res.journeys.forEachIndexed { idx, journey ->
                     val isExpanded = expandedJourneyIndex == idx
-                    val diffMin = Duration.between(LocalDateTime.now(), journey.departureAt).toMinutes().coerceAtLeast(0)
+                    val countdownText = formatCountdownLabel(currentNow, journey.departureAt)
 
-                    var nextDeparturesReal by remember { mutableStateOf<List<String>>(emptyList()) }
+                    var nextDeparturesReal by remember(journey) { mutableStateOf<List<String>>(emptyList()) }
                     val firstLeg = journey.legs.firstOrNull()
 
-                    LaunchedEffect(journey) {
-                        if (firstLeg != null) {
+                    LaunchedEffect(isExpanded, journey) {
+                        if (isExpanded && firstLeg != null && nextDeparturesReal.isEmpty()) {
                             val upcoming = withContext(Dispatchers.IO) {
-                                scheduleRepo.upcomingDepartures(firstLeg.fromStopId, now = firstLeg.departureAt.plusMinutes(1), limit = 8)
-                                    .filter { it.lineNumber == firstLeg.lineNumber }
+                                scheduleRepo.upcomingDepartures(
+                                    firstLeg.fromStopId,
+                                    now = firstLeg.departureAt.plusMinutes(1),
+                                    limit = 16
+                                )
+                                    .filter { it.routeId == firstLeg.routeId }
                                     .take(3)
                                     .map { it.departureAt.format(plannerTimeFormatter) }
                             }
@@ -1179,9 +1430,8 @@ fun RoutePlannerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { expandedJourneyIndex = if (isExpanded) -1 else idx }
-                                .padding(14.dp)
+                                .padding(cardPad)
                         ) {
-                            // שורה עליונה: משך הנסיעה מימין ושעות יציאה ← הגעה משמאל
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1224,7 +1474,7 @@ fun RoutePlannerScreen(
                                         )
                                     }
                                     Text(
-                                        stringResource(R.string.ui_132113, diffMin),
+                                        text = countdownText,
                                         color = Color(0xFF2E7D32),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
@@ -1236,7 +1486,7 @@ fun RoutePlannerScreen(
 
                             Spacer(modifier = Modifier.height(6.dp))
 
-                            // שורת תגיות הקווים וההליכה עם גלישה אוטומטית למסכים צרים וכיוון מימין לשמאל
+                            // שורת תגיות הקווים והליכות (כולל הליכות ביניים)
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1244,18 +1494,29 @@ fun RoutePlannerScreen(
                                 itemVerticalAlignment = Alignment.CenterVertically
                             ) {
                                 journey.initialWalk?.let {
-                                    Text("🚶", fontSize = 13.sp)
+                                    WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
                                     Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                                 journey.legs.forEachIndexed { i, leg ->
-                                    TransitLineBadge(lineNumber = leg.lineNumber, agencyName = leg.agencyName)
+                                    TransitLineBadge(
+                                        lineNumber = leg.lineNumber,
+                                        agencyName = leg.agencyName,
+                                        routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3"
+                                    )
                                     if (i < journey.legs.lastIndex) {
                                         Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        val nextLeg = journey.legs[i + 1]
+                                        val hasTransferWalk = journey.transferWalks.containsKey(i) ||
+                                            leg.toStopId != nextLeg.fromStopId
+                                        if (hasTransferWalk) {
+                                            WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+                                            Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                                 journey.finalWalk?.let {
                                     Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    Text("🚶", fontSize = 13.sp)
+                                    WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
                                 }
                             }
 
@@ -1265,25 +1526,75 @@ fun RoutePlannerScreen(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
                                     journey.initialWalk?.let { iw ->
-                                        Text(
-                                            stringResource(R.string.ui_be3f05, iw.walkMinutes, iw.distanceMeters.roundToInt(), iw.toStopName),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.secondary
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            WalkingPersonIcon(size = 18.dp, tint = MaterialTheme.colorScheme.secondary)
+                                            Text(
+                                                text = OperatorTheme.buildFromToAnnotatedText(
+                                                    "הליכה של כ-${iw.walkMinutes} דק' (${iw.distanceMeters.roundToInt()} מ') מ-${iw.fromName} ל-${iw.toStopName}"
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
                                     }
-                                    journey.legs.forEach { leg ->
+
+                                    journey.legs.forEachIndexed { legIdx, leg ->
+                                        val legTimeStr = "${leg.departureAt.format(plannerTimeFormatter)}–${leg.arrivalAt.format(plannerTimeFormatter)}"
                                         Text(
-                                            stringResource(R.string.ui_936a88, leg.lineNumber, leg.fromStopName, leg.toStopName),
+                                            text = OperatorTheme.buildFromToAnnotatedText(
+                                                "• קו ${leg.lineNumber} (${leg.agencyName}) $legTimeStr: מ-${leg.fromStopName} ל-${leg.toStopName}"
+                                            ),
                                             style = MaterialTheme.typography.bodySmall
                                         )
+
+                                        if (legIdx < journey.legs.lastIndex) {
+                                            val nextLeg = journey.legs[legIdx + 1]
+                                            val waitMins = Duration.between(leg.arrivalAt, nextLeg.departureAt).toMinutes().coerceAtLeast(0)
+                                            val tw = journey.transferWalks[legIdx]
+                                            if (tw != null || leg.toStopId != nextLeg.fromStopId) {
+                                                val distText = tw?.let { "כ-${it.walkMinutes} דק' (${it.distanceMeters.roundToInt()} מ')" } ?: "קצרה"
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    WalkingPersonIcon(size = 18.dp, tint = MaterialTheme.colorScheme.secondary)
+                                                    Text(
+                                                        text = OperatorTheme.buildFromToAnnotatedText(
+                                                            "הליכה $distText להחלפה מ-${leg.toStopName} ל-${nextLeg.fromStopName} (המתנה $waitMins דק')"
+                                                        ),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.secondary
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = "• החלפה באותה תחנה (המתנה $waitMins דק')",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
+
                                     journey.finalWalk?.let { fw ->
-                                        Text(
-                                            stringResource(R.string.ui_9fc0bb, fw.walkMinutes, fw.distanceMeters.roundToInt(), fw.toStopName),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.secondary
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            WalkingPersonIcon(size = 18.dp, tint = MaterialTheme.colorScheme.secondary)
+                                            Text(
+                                                text = OperatorTheme.buildFromToAnnotatedText(
+                                                    "הליכה מסכמת כ-${fw.walkMinutes} דק' (${fw.distanceMeters.roundToInt()} מ') מ-${fw.fromStopName} ל-${fw.toStopName}"
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
                                     }
 
                                     if (nextDeparturesReal.isNotEmpty()) {
