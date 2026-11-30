@@ -1,12 +1,13 @@
 package il.co.israeltransit.offline
 
-import androidx.compose.ui.res.stringResource
-
-import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,19 +17,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import il.co.israeltransit.offline.maps.AddressSearchRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
-
-private const val TRANSIT_DATA_URL =
-    "https://github.com/motib4691/israel-offline-transit/releases/download/transit-data/israel-transit.sqlite.gz"
-
-private const val OFFLINE_MAP_URL =
-    "https://github.com/motib4691/israel-offline-transit/releases/download/offline-map/israel-map-pack.zip"
 
 private data class CreditEntry(
     val title: String,
@@ -46,6 +43,11 @@ private val APP_CREDITS_AND_LICENSES = listOf(
         title = "משרד התחבורה בישראל (GTFS)",
         license = "מאגר מידע ממשלתי פתוח",
         description = "רשימת התחנות, הקווים, המסלולים ולוחות הזמנים מבוססים על קובצי ה-GTFS הפתוחים של משרד התחבורה."
+    ),
+    CreditEntry(
+        title = "סמלי מפעילי התחבורה הציבורית בישראל",
+        license = "סימנים מסחריים של החברות הרלוונטיות",
+        description = "סמלי המפעילים המוצגים באפליקציה (כגון אגד, דן, מטרופולין, קווים, רכבת ישראל ואחרים, במידה ושולבו במשאבי היישום) הם סימנים מסחריים של חברות התחבורה המתאימות ומשמשים לצורך זיהוי אינפורמטיבי של המפעיל בלבד."
     ),
     CreditEntry(
         title = "MapLibre Native Android",
@@ -74,6 +76,19 @@ private val APP_CREDITS_AND_LICENSES = listOf(
     )
 )
 
+private val FALLBACK_ISRAEL_CITIES = listOf(
+    "ירושלים", "תל אביב - יפו", "חיפה", "ראשון לציון", "פתח תקווה", "אשדוד",
+    "נתניה", "בני ברק", "באר שבע", "חולון", "רמת גן", "אשקלון", "רחובות",
+    "בת ים", "בית שמש", "כפר סבא", "הרצליה", "חדרה", "מודיעין-מכבים-רעות",
+    "רעננה", "הוד השרון", "רמת השרון", "גבעתיים", "ראש העין", "לוד", "רמלה",
+    "יבנה", "נס ציונה", "מודיעין עילית", "ביתר עילית", "אלעד", "מעלה אדומים",
+    "נצרת", "נוף הגליל", "עפולה", "טבריה", "צפת", "כרמיאל", "עכו", "נהריה",
+    "קריית שמונה", "קריית גת", "קריית אתא", "קריית מוצקין", "קריית ביאליק", "קריית ים",
+    "נתיבות", "אופקים", "שדרות", "דימונה", "ערד", "אילת", "עראבה", "טמרה", "שפרעם",
+    "אום אל-פחם", "רהט", "טייבה", "קלנסווה", "באקה אל-גרבייה", "מבשרת ציון", "גבעת שמואל",
+    "יהוד-מונוסון", "אור יהודה", "קריית אונו", "נשר", "מגדל העמק", "יקנעם עילית", "אריאל"
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -81,20 +96,145 @@ fun SettingsScreen(
     onSettingsChanged: () -> Unit
 ) {
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
     val settings = remember(context) { TransitSettings(context) }
+    val addressRepository = remember(context) { AddressSearchRepository(context) }
 
     var maxTransfers by remember { mutableIntStateOf(settings.maxTransfers) }
     var minTransferMinutes by remember { mutableIntStateOf(settings.minTransferMinutes) }
+    var maxTransferWaitEnabled by remember { mutableStateOf(settings.maxTransferWaitEnabled) }
+    var maxTransferWaitMinutes by remember { mutableIntStateOf(settings.maxTransferWaitMinutes) }
     var allowWalkingTransfers by remember { mutableStateOf(settings.allowWalkingTransfers) }
     var transitMode by remember { mutableStateOf(settings.transitModePreference) }
+    var routeSortPreference by remember { mutableStateOf(settings.routeSortPreference) }
+
+    var homeCity by remember { mutableStateOf(settings.homeCity) }
     var alightVibration by remember { mutableStateOf(settings.alightVibrationEnabled) }
+
     var themeMode by remember { mutableStateOf(settings.themeMode) }
     var colorTheme by remember { mutableStateOf(settings.colorTheme) }
+    var accentColor by remember { mutableStateOf(settings.accentColor) }
+    var fontScale by remember { mutableStateOf(settings.fontScale) }
+    var highContrastMode by remember { mutableStateOf(settings.highContrastMode) }
+    var densityMode by remember { mutableStateOf(settings.densityMode) }
 
     var transferSliderValue by remember { mutableFloatStateOf(maxTransfers.toFloat()) }
     var bufferSliderValue by remember { mutableFloatStateOf(minTransferMinutes.toFloat()) }
+    var maxWaitSliderValue by remember { mutableFloatStateOf(maxTransferWaitMinutes.toFloat()) }
+
     var showLicensesDialog by remember { mutableStateOf(false) }
+    var showCityPickerDialog by remember { mutableStateOf(false) }
+    var citySearchQuery by remember { mutableStateOf("") }
+    var availableCities by remember { mutableStateOf(FALLBACK_ISRAEL_CITIES) }
+
+    LaunchedEffect(showCityPickerDialog) {
+        if (showCityPickerDialog) {
+            val dbCities = withContext(Dispatchers.IO) {
+                addressRepository.getAvailableCities(300)
+            }
+            if (dbCities.isNotEmpty()) {
+                availableCities = (dbCities + FALLBACK_ISRAEL_CITIES).distinct()
+            }
+        }
+    }
+
+    if (showCityPickerDialog) {
+        val filteredCities = remember(availableCities, citySearchQuery) {
+            val q = citySearchQuery.trim()
+            if (q.isEmpty()) availableCities
+            else availableCities.filter { it.contains(q, ignoreCase = true) }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showCityPickerDialog = false },
+            title = {
+                Text(
+                    text = "בחירת עיר מגורים",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = citySearchQuery,
+                        onValueChange = { citySearchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("הקלד שם עיר או יישוב...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        trailingIcon = {
+                            if (citySearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { citySearchQuery = "" }) { Text("✕") }
+                            }
+                        }
+                    )
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    ) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (homeCity.isBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                else MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        homeCity = ""
+                                        settings.homeCity = ""
+                                        onSettingsChanged()
+                                        showCityPickerDialog = false
+                                    }
+                            ) {
+                                Text(
+                                    text = "ללא עיר מועדפת (ברירת מחדל)",
+                                    fontWeight = if (homeCity.isBlank()) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (homeCity.isBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        }
+
+                        items(filteredCities) { city ->
+                            val selected = homeCity == city
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                else MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        homeCity = city
+                                        settings.homeCity = city
+                                        onSettingsChanged()
+                                        showCityPickerDialog = false
+                                    }
+                            ) {
+                                Text(
+                                    text = city,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCityPickerDialog = false }) {
+                    Text(stringResource(R.string.ui_39d88b))
+                }
+            }
+        )
+    }
 
     if (showLicensesDialog) {
         AlertDialog(
@@ -150,6 +290,11 @@ fun SettingsScreen(
         )
     }
 
+    val cardBorder = BorderStroke(
+        width = if (highContrastMode) 1.5.dp else 1.dp,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrastMode) 0.40f else 0.14f)
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -183,14 +328,13 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // כרטיס תכנון נסיעה והעדפות
+        // 1. כרטיס תכנון מסלול והעדפות
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            elevation = CardDefaults.cardElevation(1.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(2.dp)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -203,7 +347,6 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                // בורר אמצעי תחבורה מותאם אוטומטית לרוחב המסך
                 Text(
                     text = stringResource(R.string.ui_5df3e9),
                     fontWeight = FontWeight.Medium,
@@ -246,7 +389,48 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.outline
                 )
 
-                Spacer(modifier = Modifier.height(2.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                // סדר הצגת תוצאות המסלול
+                Text(
+                    text = "סדר הצגת תוצאות המסלול",
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RouteSortPreference.entries.forEach { pref ->
+                        FilterChip(
+                            selected = routeSortPreference == pref,
+                            onClick = {
+                                routeSortPreference = pref
+                                settings.routeSortPreference = pref
+                                onSettingsChanged()
+                            },
+                            label = {
+                                Text(
+                                    text = pref.title,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = routeSortPreference.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                 // כמות החלפות
                 Text(
@@ -256,7 +440,7 @@ fun SettingsScreen(
 
                 Text(
                     text = if (maxTransfers == 0) stringResource(R.string.ui_0b906f)
-                           else stringResource(R.string.ui_661afb, maxTransfers),
+                    else stringResource(R.string.ui_661afb, maxTransfers),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.secondary,
                     fontWeight = FontWeight.Bold
@@ -290,9 +474,9 @@ fun SettingsScreen(
                     Text("5", style = MaterialTheme.typography.bodySmall)
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-                // מרווח ביטחון
+                // מרווח ביטחון מינימלי להחלפה
                 Text(
                     text = stringResource(R.string.ui_e2a82e),
                     fontWeight = FontWeight.Medium
@@ -309,12 +493,23 @@ fun SettingsScreen(
                     value = bufferSliderValue,
                     onValueChange = {
                         bufferSliderValue = it
-                        minTransferMinutes = it.roundToInt()
+                        val rounded = it.roundToInt()
+                        minTransferMinutes = rounded
+                        if (maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
+                            maxTransferWaitMinutes = rounded.coerceAtLeast(10)
+                            maxWaitSliderValue = maxTransferWaitMinutes.toFloat()
+                        }
                     },
                     onValueChangeFinished = {
                         val rounded = bufferSliderValue.roundToInt()
                         minTransferMinutes = rounded
                         settings.minTransferMinutes = rounded
+                        if (settings.maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
+                            val clampedMax = rounded.coerceAtLeast(10)
+                            maxTransferWaitMinutes = clampedMax
+                            maxWaitSliderValue = clampedMax.toFloat()
+                            settings.maxTransferWaitMinutes = clampedMax
+                        }
                         onSettingsChanged()
                     },
                     valueRange = 1f..15f,
@@ -330,7 +525,82 @@ fun SettingsScreen(
                     Text(stringResource(R.string.ui_ec48db), style = MaterialTheme.typography.bodySmall)
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                // זמן המתנה מקסימלי אופציונלי בהחלפה (באותו עיצוב של המינימום)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "הגבלת זמן המתנה מקסימלי בהחלפה",
+                            fontWeight = FontWeight.Medium,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = if (maxTransferWaitEnabled)
+                                "מסננים החלפות עם המתנה ארוכה מדי"
+                            else
+                                "כבוי (אופציונלי — ללא הגבלת מקסימום)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Switch(
+                        checked = maxTransferWaitEnabled,
+                        onCheckedChange = {
+                            maxTransferWaitEnabled = it
+                            settings.maxTransferWaitEnabled = it
+                            onSettingsChanged()
+                        }
+                    )
+                }
+
+                AnimatedVisibility(visible = maxTransferWaitEnabled) {
+                    val minAllowedMax = minTransferMinutes.coerceAtLeast(10)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "מקסימום זמן המתנה בהחלפה:",
+                            fontWeight = FontWeight.Medium
+                        )
+
+                        Text(
+                            text = "עד $maxTransferWaitMinutes דקות המתנה",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.secondary,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Slider(
+                            value = maxWaitSliderValue.coerceIn(minAllowedMax.toFloat(), 90f),
+                            onValueChange = {
+                                maxWaitSliderValue = it
+                                maxTransferWaitMinutes = it.roundToInt().coerceIn(minAllowedMax, 90)
+                            },
+                            onValueChangeFinished = {
+                                val rounded = maxWaitSliderValue.roundToInt().coerceIn(minAllowedMax, 90)
+                                maxTransferWaitMinutes = rounded
+                                maxWaitSliderValue = rounded.toFloat()
+                                settings.maxTransferWaitMinutes = rounded
+                                onSettingsChanged()
+                            },
+                            valueRange = minAllowedMax.toFloat()..90f,
+                            steps = ((90 - minAllowedMax) / 5 - 1).coerceAtLeast(0)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("$minAllowedMax דקות", style = MaterialTheme.typography.bodySmall)
+                            Text("45 דקות", style = MaterialTheme.typography.bodySmall)
+                            Text("90 דקות", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                 // הליכה בין תחנות בהחלפה
                 Row(
@@ -363,13 +633,106 @@ fun SettingsScreen(
                         }
                     )
                 }
+            }
+        }
 
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        // 2. כרטיס אזור מגורים (מוצב מיד אחרי תכנון מסלול והעדפות)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(2.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "אזור מגורים",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
                 )
 
-                // מתג התראת ירידה ברטט
+                Text(
+                    text = "בחירת עיר מגורים מקדמת את התחנות, הרחובות והקווים מהעיר שלך לראש רשימת תוצאות החיפוש, מבלי להסתיר אף תוצאה אחרת.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "עיר מגורים נוכחית:",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = homeCity.ifBlank { "לא נבחרה עיר מגורים" },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp,
+                                color = if (homeCity.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            )
+                        }
+
+                        if (homeCity.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    homeCity = ""
+                                    settings.homeCity = ""
+                                    onSettingsChanged()
+                                }
+                            ) {
+                                Text("נקה", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        citySearchQuery = ""
+                        showCityPickerDialog = true
+                    },
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (homeCity.isBlank()) "בחר עיר מגורים" else "שנה עיר מגורים")
+                }
+            }
+        }
+
+        // 3. כרטיס התראות בנסיעה
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(2.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "התראות בנסיעה",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -400,138 +763,13 @@ fun SettingsScreen(
             }
         }
 
-        // כרטיס הוראות הורדת הקבצים והקישורים הישירים
+        // 4. כרטיס עיצוב ומראה
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            elevation = CardDefaults.cardElevation(1.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.ui_8f6762),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Text(
-                    text = stringResource(R.string.ui_893caa),
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.ui_dd18d3),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = stringResource(R.string.ui_5b9ba8),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-
-                Text(
-                    text = stringResource(R.string.ui_429116),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-
-                // קישור GTFS
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.background
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.ui_ce9d3b),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = TRANSIT_DATA_URL,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                clipboardManager.setText(AnnotatedString(TRANSIT_DATA_URL))
-                                Toast.makeText(context, "קישור נתוני התחבורה הועתק ללוח", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.ui_ec3aca), fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                // קישור חבילת המפה המאוחדת
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.background
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.ui_4a3cf2),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = OFFLINE_MAP_URL,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                clipboardManager.setText(AnnotatedString(OFFLINE_MAP_URL))
-                                Toast.makeText(context, "קישור חבילת המפה הועתק ללוח", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.ui_ec3aca), fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // כרטיס עיצוב ומראה
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            elevation = CardDefaults.cardElevation(1.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(2.dp)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -580,8 +818,6 @@ fun SettingsScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-
                 Text(
                     text = stringResource(R.string.ui_999ae2),
                     fontWeight = FontWeight.Medium,
@@ -624,17 +860,159 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                // הפרדת צבע הדגשות וכיתובים משני מצבע הממשק הראשי
+                Text(
+                    text = "צבע הדגשות וכיתובים (משני)",
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppAccentColor.entries.forEach { accent ->
+                        val swatch = accent.color ?: colorTheme.secondary
+                        FilterChip(
+                            selected = accentColor == accent,
+                            onClick = {
+                                accentColor = accent
+                                settings.accentColor = accent
+                                onSettingsChanged()
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = accent.title,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                // בחירת גודל טקסט (ברירת מחדל = גודל המכשיר)
+                Text(
+                    text = "גודל טקסט",
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppFontScale.entries.forEach { scaleItem ->
+                        FilterChip(
+                            selected = fontScale == scaleItem,
+                            onClick = {
+                                fontScale = scaleItem
+                                settings.fontScale = scaleItem
+                                onSettingsChanged()
+                            },
+                            label = {
+                                Text(
+                                    text = scaleItem.title,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                // צפיפות תצוגה
+                Text(
+                    text = "צפיפות תצוגה בכרטיסיות",
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppDensityMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = densityMode == mode,
+                            onClick = {
+                                densityMode = mode
+                                settings.densityMode = mode
+                                onSettingsChanged()
+                            },
+                            label = {
+                                Text(
+                                    text = mode.title,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                    }
+                }
+
+                // ניגודיות גבוהה לקריאה בשמש
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "מצב ניגודיות גבוהה",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = "מחדד מסגרות וניגודיות לקריאה נוחה באור יום חזק",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Switch(
+                        checked = highContrastMode,
+                        onCheckedChange = {
+                            highContrastMode = it
+                            settings.highContrastMode = it
+                            onSettingsChanged()
+                        }
+                    )
+                }
             }
         }
 
-        // כרטיס אודות + קרדיטים ורישיונות
+        // 5. כרטיס אודות ורישיונות
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            elevation = CardDefaults.cardElevation(1.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(2.dp)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
