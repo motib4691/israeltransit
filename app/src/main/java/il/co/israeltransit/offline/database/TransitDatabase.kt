@@ -3,7 +3,10 @@ package il.co.israeltransit.offline.database
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.*
+import java.net.HttpURLConnection
+import java.net.URL
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.util.zip.GZIPInputStream
@@ -19,6 +22,13 @@ class TransitDatabase(context: Context) {
 
     data class ImportResult(val success: Boolean, val message: String)
 
+    data class DatabaseStats(
+        val stopCount: Int,
+        val routeCount: Int,
+        val tripCount: Long,
+        val sizeBytes: Long
+    )
+
     companion object {
         private const val DATABASE_NAME = "israel-transit.sqlite"
         private const val TEMPORARY_NAME = "israel-transit.tmp"
@@ -32,49 +42,135 @@ class TransitDatabase(context: Context) {
         databaseDirectory.mkdirs()
     }
 
+    private class ProgressCountingInputStream(
+        input: InputStream,
+        private val totalBytes: Long,
+        private val phaseLabel: String,
+        private val onProgress: ((Int, String) -> Unit)?
+    ) : FilterInputStream(input) {
+        private var bytesRead = 0L
+        private var lastPercent = -1
+        private var lastReportedBytes = 0L
+
+        private fun report(added: Int) {
+            if (added <= 0 || onProgress == null) return
+            bytesRead += added
+            if (totalBytes > 0L) {
+                val pct = ((bytesRead * 85L) / totalBytes).toInt().coerceIn(0, 85)
+                if (pct != lastPercent) {
+                    lastPercent = pct
+                    onProgress.invoke(pct, "$phaseLabel ($pct%)")
+                }
+            } else if (bytesRead - lastReportedBytes >= 512 * 1024L) {
+                lastReportedBytes = bytesRead
+                val mb = bytesRead / (1024.0 * 1024.0)
+                onProgress.invoke(-1, String.format(java.util.Locale.US, "%s (%.1f MB)", phaseLabel, mb))
+            }
+        }
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b != -1) report(1)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) report(count)
+            return count
+        }
+    }
+
+    private fun resolveUriSize(uri: Uri): Long {
+        try {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    val size = cursor.getLong(0)
+                    if (size > 0L) return size
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                if (afd.length > 0L) return afd.length
+            }
+        } catch (_: Exception) {
+        }
+        return -1L
+    }
+
+    fun isCompatibleTransitUri(uri: Uri, displayName: String?): Boolean {
+        val lowerName = displayName?.lowercase().orEmpty()
+        if (lowerName.contains("address") || lowerName.contains("map-pack") || lowerName.endsWith(".pmtiles") || lowerName.endsWith(".zip")) {
+            return false
+        }
+        val nameLooksLikeTransit = lowerName.contains("israel-transit") ||
+            lowerName.endsWith(".sqlite.gz") ||
+            lowerName.endsWith(".sqlite")
+
+        return try {
+            appContext.contentResolver.openInputStream(uri)?.use { raw ->
+                val header = ByteArray(16)
+                val count = raw.read(header)
+                if (count < 2) return false
+
+                val isGzip = header[0] == 0x1f.toByte() && header[1] == 0x8b.toByte()
+                if (isGzip) {
+                    appContext.contentResolver.openInputStream(uri)?.use { raw2 ->
+                        GZIPInputStream(BufferedInputStream(raw2)).use { gz ->
+                            val inner = ByteArray(16)
+                            var offset = 0
+                            while (offset < inner.size) {
+                                val r = gz.read(inner, offset, inner.size - offset)
+                                if (r <= 0) break
+                                offset += r
+                            }
+                            if (offset == 16) {
+                                val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+                                return inner.contentEquals(expected)
+                            }
+                        }
+                    }
+                    return false
+                }
+
+                if (count == 16) {
+                    val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+                    if (header.contentEquals(expected)) {
+                        return nameLooksLikeTransit || lowerName.isBlank()
+                    }
+                }
+                false
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     @Synchronized
-    fun importDatabase(uri: Uri): ImportResult {
+    fun importDatabase(
+        uri: Uri,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): ImportResult {
         return try {
             databaseDirectory.mkdirs()
             temporaryFile.delete()
 
+            val totalBytes = resolveUriSize(uri)
+            onProgress?.invoke(0, "קורא את קובץ מאגר הנתונים...")
+
             val rawInput = appContext.contentResolver.openInputStream(uri)
                 ?: error("לא ניתן לקרוא את הקובץ שנבחר")
 
-            BufferedInputStream(rawInput, BUFFER_SIZE).use { bufferedInput ->
-                PushbackInputStream(bufferedInput, 2).use { pushback ->
-                    val signature = ByteArray(2)
-                    val count = pushback.read(signature)
-                    if (count > 0) pushback.unread(signature, 0, count)
+            val countingInput = ProgressCountingInputStream(
+                input = rawInput,
+                totalBytes = totalBytes,
+                phaseLabel = "פורס ומעתיק את מאגר התחבורה",
+                onProgress = onProgress
+            )
 
-                    val isGzip = count == 2 && signature[0] == 0x1f.toByte() && signature[1] == 0x8b.toByte()
-                    val streamToRead = if (isGzip) {
-                        BufferedInputStream(GZIPInputStream(pushback, BUFFER_SIZE), BUFFER_SIZE)
-                    } else {
-                        pushback
-                    }
-
-                    BufferedOutputStream(FileOutputStream(temporaryFile), BUFFER_SIZE).use { output ->
-                        streamToRead.copyTo(output, bufferSize = BUFFER_SIZE)
-                        output.flush()
-                    }
-                }
-            }
-
-            quickValidateDatabase(temporaryFile)
-
-            backupFile.delete()
-            if (databaseFile.exists()) {
-                databaseFile.renameTo(backupFile)
-            }
-
-            if (!temporaryFile.renameTo(databaseFile)) {
-                if (backupFile.exists()) backupFile.renameTo(databaseFile)
-                error("לא ניתן להתקין את המאגר החדש")
-            }
-
-            backupFile.delete()
-            ImportResult(true, "מאגר הנתונים הותקן בהצלחה ובמהירות!")
+            importFromStream(countingInput, onProgress)
         } catch (e: Exception) {
             temporaryFile.delete()
             if (!databaseFile.exists() && backupFile.exists()) {
@@ -82,6 +178,120 @@ class TransitDatabase(context: Context) {
             }
             ImportResult(false, "ייבוא המאגר נכשל: ${e.message ?: "שגיאה לא ידועה"}")
         }
+    }
+
+    @Synchronized
+    fun importDatabaseFromUrl(
+        urlString: String,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): ImportResult {
+        var activeConnection: HttpURLConnection? = null
+        return try {
+            databaseDirectory.mkdirs()
+            temporaryFile.delete()
+            onProgress?.invoke(0, "מתחבר ל־GitHub להורדת מאגר התחבורה...")
+
+            var currentUrl = urlString
+            var redirects = 0
+            while (true) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 45_000
+                    setRequestProperty("User-Agent", "IsraelOfflineTransit-Android")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank() || redirects >= 6) {
+                        error("הפניית השרת נכשלה")
+                    }
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    error("שגיאת שרת ($code)")
+                }
+                activeConnection = conn
+                break
+            }
+
+            val conn = activeConnection!!
+            val totalBytes = conn.contentLengthLong
+            val rawStream = conn.inputStream
+            val countingInput = ProgressCountingInputStream(
+                input = rawStream,
+                totalBytes = totalBytes,
+                phaseLabel = "מייבא ופורס את מאגר התחבורה",
+                onProgress = onProgress
+            )
+
+            importFromStream(countingInput, onProgress)
+        } catch (_: SecurityException) {
+            temporaryFile.delete()
+            if (!databaseFile.exists() && backupFile.exists()) {
+                backupFile.renameTo(databaseFile)
+            }
+            ImportResult(false, "אין הרשאת גישה לרשת במכשיר זה. ניתן לייבא קובץ ידנית מהאחסון.")
+        } catch (e: Exception) {
+            temporaryFile.delete()
+            if (!databaseFile.exists() && backupFile.exists()) {
+                backupFile.renameTo(databaseFile)
+            }
+            val msg = e.message ?: "בדוק את החיבור לאינטרנט או נסה ייבוא מקובץ"
+            ImportResult(false, "ייבוא המאגר מהרשת נכשל: $msg")
+        } finally {
+            try {
+                activeConnection?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun importFromStream(
+        rawInput: InputStream,
+        onProgress: ((Int, String) -> Unit)?
+    ): ImportResult {
+        BufferedInputStream(rawInput, BUFFER_SIZE).use { bufferedInput ->
+            PushbackInputStream(bufferedInput, 2).use { pushback ->
+                val signature = ByteArray(2)
+                val count = pushback.read(signature)
+                if (count > 0) pushback.unread(signature, 0, count)
+
+                val isGzip = count == 2 && signature[0] == 0x1f.toByte() && signature[1] == 0x8b.toByte()
+                val streamToRead = if (isGzip) {
+                    BufferedInputStream(GZIPInputStream(pushback, BUFFER_SIZE), BUFFER_SIZE)
+                } else {
+                    pushback
+                }
+
+                BufferedOutputStream(FileOutputStream(temporaryFile), BUFFER_SIZE).use { output ->
+                    streamToRead.copyTo(output, bufferSize = BUFFER_SIZE)
+                    output.flush()
+                }
+            }
+        }
+
+        onProgress?.invoke(90, "מאמת את תקינות מאגר התחבורה... (90%)")
+        quickValidateDatabase(temporaryFile)
+
+        onProgress?.invoke(96, "מתקין את המאגר... (96%)")
+        backupFile.delete()
+        if (databaseFile.exists()) {
+            databaseFile.renameTo(backupFile)
+        }
+
+        if (!temporaryFile.renameTo(databaseFile)) {
+            if (backupFile.exists()) backupFile.renameTo(databaseFile)
+            error("לא ניתן להתקין את המאגר החדש")
+        }
+
+        backupFile.delete()
+        onProgress?.invoke(100, "מאגר הנתונים הותקן בהצלחה! (100%)")
+        return ImportResult(true, "מאגר הנתונים הותקן בהצלחה ובמהירות!")
     }
 
     private fun quickValidateDatabase(file: File) {
@@ -116,6 +326,32 @@ class TransitDatabase(context: Context) {
             }
         } finally {
             database.close()
+        }
+    }
+
+    @Synchronized
+    fun getDatabaseStats(): DatabaseStats? {
+        val db = openReadOnly() ?: return null
+        return try {
+            val stopCount = db.rawQuery("SELECT COUNT(*) FROM stops", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            val routeCount = db.rawQuery("SELECT COUNT(*) FROM routes", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            val tripCount = db.rawQuery("SELECT COALESCE(SUM(trip_count), 0) FROM pattern_schedules", null).use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            }
+            DatabaseStats(
+                stopCount = stopCount,
+                routeCount = routeCount,
+                tripCount = tripCount,
+                sizeBytes = databaseFile.length()
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            db.close()
         }
     }
 
