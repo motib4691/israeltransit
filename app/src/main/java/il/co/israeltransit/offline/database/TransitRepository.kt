@@ -11,6 +11,12 @@ class TransitRepository(
     private val databaseProvider: TransitDatabase
 ) {
 
+    enum class StopTransportKind {
+        BUS,
+        RAIL,
+        LIGHT_RAIL
+    }
+
     data class TransitLine(
         val routeId: String,
         val lineNumber: String,
@@ -47,7 +53,8 @@ class TransitRepository(
         val latitude: Double?,
         val longitude: Double?,
         val stopCode: String = stopId,
-        val customName: String? = null
+        val customName: String? = null,
+        val transportKind: StopTransportKind = StopTransportKind.BUS
     )
 
     data class DualStopGroup(
@@ -63,7 +70,9 @@ class TransitRepository(
         val sequence: Int,
         val arrivalTime: Int?,
         val departureTime: Int?,
-        val stopCode: String = stopId
+        val stopCode: String = stopId,
+        val latitude: Double? = null,
+        val longitude: Double? = null
     )
 
     data class SavedStopRef(
@@ -134,6 +143,100 @@ class TransitRepository(
         val forward: DirectionBundle,
         val backward: DirectionBundle?
     )
+
+    companion object {
+        private val CITY_REGEX = Regex("עיר:\\s*([^\\n\\r]+?)(?=\\s+(?:רציף|קומה|רחוב|שכונה|אזור):|$)")
+
+        private val CITY_ALIASES = mapOf(
+            "תלאביב" to "תלאביביפו",
+            "תלאביביפו" to "תלאביב",
+            "נוףהגליל" to "נצרתעילית",
+            "נצרתעילית" to "נוףהגליל",
+            "יהוד" to "יהודמונוסון",
+            "יהודמונוסון" to "יהוד",
+            "בנימינה" to "בנימינהגבעתעדה",
+            "בנימינהגבעתעדה" to "בנימינה",
+            "קדימה" to "קדימהצורן",
+            "קדימהצורן" to "קדימה"
+        )
+
+        private val ABBREVIATION_RULES = listOf(
+            Regex("""(?<=^|\s)שד['"״׳]?(?=\s|$)""") to "שדרות",
+            Regex("""(?<=^|\s)רח['"״׳]?(?=\s|$)""") to "רחוב",
+            Regex("""(?<=^|\s)ת\.?\s?מ\.?(?=\s|$)""") to "תחנה מרכזית",
+            Regex("""(?<=^|\s)בי["״]ח(?=\s|$)""") to "בית חולים",
+            Regex("""(?<=^|\s)בי["״]ס(?=\s|$)""") to "בית ספר",
+            Regex("""(?<=^|\s)ת["״]א(?=\s|$)""") to "תל אביב",
+            Regex("""(?<=^|\s)פ["״]ת(?=\s|$)""") to "פתח תקווה",
+            Regex("""(?<=^|\s)ב["״]ש(?=\s|$)""") to "באר שבע",
+            Regex("""(?<=^|\s)ראשל["״]צ(?=\s|$)""") to "ראשון לציון",
+            Regex("""(?<=^|\s)י-?ם(?=\s|$)""") to "ירושלים",
+            Regex("""(?<=^|\s)רק["״]ל(?=\s|$)""") to "רכבת קלה",
+            Regex("""(?<=^|\s)אזה["״]ת(?=\s|$)""") to "אזור תעשייה"
+        )
+
+        fun expandHebrewAbbreviations(text: String): String {
+            var res = text
+            for ((regex, replacement) in ABBREVIATION_RULES) {
+                res = res.replace(regex, replacement)
+            }
+            return res
+        }
+
+        fun normalizeSearchPunctuation(text: String): String {
+            return expandHebrewAbbreviations(text)
+                .replace("[\"'״׳]".toRegex(), "")
+                .replace("[/\\-–.,]".toRegex(), " ")
+                .replace("\\s+".toRegex(), " ")
+                .trim()
+                .lowercase()
+        }
+
+        /**
+         * נרמול כתיב עברי מלא/חסר (כיכר/ככר, קריית/קרית, תקווה/תקוה, תעשייה/תעשיה)
+         */
+        fun normalizeHebrewWordSpelling(word: String): String {
+            if (word.length <= 2) return word
+            val collapsed = word
+                .replace("יי", "י")
+                .replace("וו", "ו")
+            if (collapsed.length <= 2) return collapsed
+
+            val sb = StringBuilder(collapsed.length)
+            for (i in collapsed.indices) {
+                val ch = collapsed[i]
+                val isFirst = i == 0
+                val isLast = i == collapsed.lastIndex
+                val isBeforeFinalHe = i == collapsed.lastIndex - 1 && collapsed.last() == 'ה'
+                val isMaterLectionis = (ch == 'י' || ch == 'ו') && (!isFirst && (!isLast || isBeforeFinalHe))
+                if (!isMaterLectionis || (isLast && (ch == 'י' || ch == 'ו'))) {
+                    sb.append(ch)
+                }
+            }
+            val result = sb.toString()
+            return if (result.length >= 2) result else collapsed
+        }
+
+        fun normalizeHebrewForSearch(text: String): String {
+            val clean = normalizeSearchPunctuation(text)
+            if (clean.isEmpty()) return ""
+            return clean.split(" ")
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { normalizeHebrewWordSpelling(it) }
+        }
+
+        fun citiesMatch(cityA: String, cityB: String): Boolean {
+            val normA = OperatorTheme.normalizeHebrew(cityA)
+            val normB = OperatorTheme.normalizeHebrew(cityB)
+            if (normA.isEmpty() || normB.isEmpty()) return false
+            if (normA == normB || normA.contains(normB) || normB.contains(normA)) return true
+            val aliasA = CITY_ALIASES[normA]
+            if (aliasA != null && (aliasA == normB || aliasA.contains(normB) || normB.contains(aliasA))) return true
+            val aliasB = CITY_ALIASES[normB]
+            if (aliasB != null && (aliasB == normA || aliasB.contains(normA) || normA.contains(aliasB))) return true
+            return false
+        }
+    }
 
     private fun getStopsSchemaInfo(db: SQLiteDatabase): StopsSchemaInfo {
         var hasParentStation = false
@@ -502,7 +605,8 @@ class TransitRepository(
         query: String = "",
         cityFilter: String = "",
         agencyFilter: String = "",
-        limit: Int = 100
+        limit: Int = 100,
+        preferredCity: String = ""
     ): List<GroupedTransitLine> {
         val cleanQuery = query.trim()
         val cleanCity = cityFilter.trim()
@@ -546,7 +650,7 @@ class TransitRepository(
                 r.route_id
             LIMIT ?
             """.trimIndent(),
-            (args + listOf(cleanQuery, (limit * 8).coerceIn(1, 3000).toString())).toTypedArray()
+            (args + listOf(cleanQuery, (limit * 10).coerceIn(1, 4000).toString())).toTypedArray()
         )
 
         val lineRefGroups = linkedMapOf<String, MutableList<TransitLine>>()
@@ -630,18 +734,31 @@ class TransitRepository(
 
             val showAlternativeNumbers = matchingItems.size > 1
             matchingItems.forEachIndexed { idx, item ->
-                if (result.size < limit) {
-                    result.add(
-                        if (showAlternativeNumbers) item.copy(alternativeLabel = "חלופה ${idx + 1}")
-                        else item
-                    )
-                }
+                result.add(
+                    if (showAlternativeNumbers) item.copy(alternativeLabel = "חלופה ${idx + 1}")
+                    else item
+                )
             }
-
-            if (result.size >= limit) break
         }
 
-        return result
+        val sortedResult = if (preferredCity.isNotBlank() && cleanCity.isEmpty()) {
+            val exactLineGroups = result.sortedWith(
+                compareBy<GroupedTransitLine>(
+                    { if (it.lineNumber.equals(cleanQuery, ignoreCase = true)) 0 else 1 },
+                    {
+                        val inHomeCity = citiesMatch(it.forwardLine.originCity, preferredCity) ||
+                            citiesMatch(it.forwardLine.destinationCity, preferredCity) ||
+                            citiesMatch(it.cityHeader, preferredCity)
+                        if (inHomeCity) 0 else 1
+                    }
+                )
+            )
+            exactLineGroups
+        } else {
+            result
+        }
+
+        return sortedResult.take(limit)
     }
 
     fun getLine(routeId: String): TransitLine? {
@@ -848,33 +965,145 @@ class TransitRepository(
     }
 
     private fun normalizeStopQuery(text: String): String {
-        return text
-            .replace("[\"'״׳]".toRegex(), "")
-            .replace("[/\\-–]".toRegex(), " ")
-            .replace("\\s+".toRegex(), " ")
-            .trim()
-            .lowercase()
+        return normalizeSearchPunctuation(text)
+    }
+
+    private fun classifyTransportKind(
+        routeType: String,
+        agencyName: String,
+        stopName: String
+    ): StopTransportKind {
+        return when {
+            routeType == "2" || agencyName.contains("רכבת ישראל") -> StopTransportKind.RAIL
+            routeType == "0" || agencyName.contains("כפיר") || agencyName.contains("דנקל") || agencyName.contains("תבל") || agencyName.contains("הקלה") ->
+                StopTransportKind.LIGHT_RAIL
+            stopName.contains("רכבת קלה") || stopName.contains("רק\"ל") -> StopTransportKind.LIGHT_RAIL
+            stopName.startsWith("תחנת רכבת") || stopName.contains("רכבת ") -> StopTransportKind.RAIL
+            else -> StopTransportKind.BUS
+        }
+    }
+
+    private fun enrichStopsKindAndCity(
+        db: SQLiteDatabase,
+        schema: StopsSchemaInfo,
+        stops: List<TransitStop>
+    ): Pair<List<TransitStop>, Map<String, String>> {
+        if (stops.isEmpty()) return stops to emptyMap()
+
+        val stopIds = stops.map { it.stopId }.distinct()
+        val kindMap = HashMap<String, StopTransportKind>(stopIds.size * 2)
+        val cityMap = HashMap<String, String>(stopIds.size * 2)
+
+        for (start in stopIds.indices step 200) {
+            val chunk = stopIds.subList(start, minOf(start + 200, stopIds.size))
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = if (schema.hasParentStation) {
+                (chunk + chunk).toTypedArray()
+            } else {
+                chunk.toTypedArray()
+            }
+
+            if (schema.hasStopDesc) {
+                val descPlaceholders = chunk.joinToString(",") { "?" }
+                db.rawQuery(
+                    "SELECT stop_id, COALESCE(stop_desc, '') FROM stops WHERE stop_id IN ($descPlaceholders)",
+                    chunk.toTypedArray()
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val sId = cursor.getString(0) ?: continue
+                        val desc = cursor.getString(1) ?: ""
+                        val city = CITY_REGEX.find(desc)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                        if (city.isNotEmpty()) {
+                            cityMap[sId] = city
+                        }
+                    }
+                }
+            }
+
+            val whereSql = if (schema.hasParentStation) {
+                "(s.stop_id IN ($placeholders) OR s.parent_station IN ($placeholders))"
+            } else {
+                "s.stop_id IN ($placeholders)"
+            }
+            val parentSelectSql = if (schema.hasParentStation) "COALESCE(s.parent_station, '')" else "''"
+
+            try {
+                db.rawQuery(
+                    """
+                    SELECT DISTINCT
+                        s.stop_id,
+                        $parentSelectSql AS p_id,
+                        COALESCE(r.route_type, '3'),
+                        COALESCE(a.agency_name, ''),
+                        COALESCE(s.stop_name, '')
+                    FROM stops s
+                    JOIN route_pattern_stops rps ON rps.stop_idx = s.stop_idx
+                    JOIN route_patterns rp ON rp.pattern_id = rps.pattern_id
+                    JOIN routes r ON r.route_idx = rp.route_idx
+                    LEFT JOIN agency a ON a.agency_id = r.agency_id
+                    WHERE $whereSql
+                    """.trimIndent(),
+                    args
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val sId = cursor.getString(0) ?: continue
+                        val pId = cursor.getString(1) ?: ""
+                        val rType = cursor.getString(2) ?: "3"
+                        val agName = cursor.getString(3) ?: ""
+                        val sName = cursor.getString(4) ?: ""
+                        val kind = classifyTransportKind(rType, agName, sName)
+
+                        fun mergeKind(targetKey: String) {
+                            if (targetKey.isEmpty()) return
+                            val existing = kindMap[targetKey]
+                            val merged = when {
+                                existing == StopTransportKind.RAIL || kind == StopTransportKind.RAIL -> StopTransportKind.RAIL
+                                existing == StopTransportKind.LIGHT_RAIL || kind == StopTransportKind.LIGHT_RAIL -> StopTransportKind.LIGHT_RAIL
+                                else -> StopTransportKind.BUS
+                            }
+                            kindMap[targetKey] = merged
+                        }
+
+                        mergeKind(sId)
+                        if (pId.isNotEmpty()) mergeKind(pId)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val enriched = stops.map { stop ->
+            val resolvedKind = kindMap[stop.stopId] ?: classifyTransportKind("3", "", stop.name)
+            stop.copy(transportKind = resolvedKind)
+        }
+
+        return enriched to cityMap
     }
 
     /**
-     * חיפוש תחנות ורחובות עם נירמול עברי חכם (מתעלם מסימונים כמו ", ', / ומריבוי רווחים)
-     * ותמיכה באיחוד רציפים של תחנות מרכזיות לתוצאה אחת
+     * חיפוש תחנות ורחובות עם נירמול עברי חכם (כתיב מלא/חסר, קיצורים, סימונים)
+     * ותמיכה באיחוד רציפים של תחנות מרכזיות ותיעדוף עיר מגורים אופציונלי
      */
     fun searchStops(
         searchText: String,
         limit: Int = 100,
-        savedStops: List<SavedStopRef> = emptyList()
+        savedStops: List<SavedStopRef> = emptyList(),
+        preferredCity: String = ""
     ): List<TransitStop> {
         val raw = searchText.trim()
         if (raw.isEmpty()) return emptyList()
 
         val normQuery = normalizeStopQuery(raw)
+        val fuzzyQuery = normalizeHebrewForSearch(raw)
         val tokens = normQuery.split(" ").filter { it.isNotEmpty() }
+        val fuzzyTokens = fuzzyQuery.split(" ").filter { it.isNotEmpty() }
         if (tokens.isEmpty() && raw.isEmpty()) return emptyList()
 
         val matchedSavedStops = savedStops.filter { saved ->
             val normCustom = normalizeStopQuery(saved.customName)
-            val matchesWords = tokens.isNotEmpty() && tokens.all { normCustom.contains(it) }
+            val fuzzyCustom = normalizeHebrewForSearch(saved.customName)
+            val matchesWords = (tokens.isNotEmpty() && tokens.all { normCustom.contains(it) }) ||
+                (fuzzyTokens.isNotEmpty() && fuzzyTokens.all { fuzzyCustom.contains(it) })
             matchesWords || saved.stopCode.startsWith(raw)
         }
 
@@ -885,19 +1114,33 @@ class TransitRepository(
             val parentSelect = if (schema.hasParentStation) "COALESCE(parent_station, '')" else "''"
 
             val normalizedStopSql =
-                "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(stop_name, ''), '\"', ''), '''', ''), '״', ''), '׳', ''), '/', ' '), '-', ' '), '–', ' '))"
+                "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(stop_name, ''), '\"', ''), '''', ''), '״', ''), '׳', ''), '/', ' '), '-', ' '), '–', ' '), '.', ' '))"
+            val strippedHebrewSql =
+                "REPLACE(REPLACE($normalizedStopSql, 'י', ''), 'ו', '')"
 
-            val wordConditions = if (tokens.isNotEmpty()) {
-                tokens.joinToString(" AND ") { "$normalizedStopSql LIKE ?" }
+            val wordClauses = mutableListOf<String>()
+            val wordArgs = mutableListOf<String>()
+
+            if (tokens.isNotEmpty()) {
+                for (i in tokens.indices) {
+                    val tok = tokens[i]
+                    val skel = tok.replace("י", "").replace("ו", "")
+                    if (skel.length >= 2 && skel != tok) {
+                        wordClauses.add("($normalizedStopSql LIKE ? OR $strippedHebrewSql LIKE ?)")
+                        wordArgs.add("%$tok%")
+                        wordArgs.add("%$skel%")
+                    } else {
+                        wordClauses.add("$normalizedStopSql LIKE ?")
+                        wordArgs.add("%$tok%")
+                    }
+                }
             } else {
-                "stop_name LIKE ?"
+                wordClauses.add("stop_name LIKE ?")
+                wordArgs.add("%$raw%")
             }
 
-            val wordArgs = if (tokens.isNotEmpty()) {
-                tokens.map { "%$it%" }
-            } else {
-                listOf("%$raw%")
-            }
+            val wordConditions = wordClauses.joinToString(" AND ")
+            val sqlLimit = maxOf(limit * 6, 300).coerceIn(1, 1500)
 
             val sql = """
                 SELECT
@@ -934,7 +1177,7 @@ class TransitRepository(
                 raw,
                 "$normQuery%",
                 "$raw%",
-                (limit * 4).coerceIn(1, 1000).toString()
+                sqlLimit.toString()
             )
 
             data class RawStopRow(val stop: TransitStop, val parentId: String)
@@ -993,14 +1236,14 @@ class TransitRepository(
                 }
             }
 
-            val finalStops = mutableListOf<TransitStop>()
+            val candidateStops = mutableListOf<TransitStop>()
             val seenIds = mutableSetOf<String>()
 
             for (saved in matchedSavedStops) {
                 val existing = rawRows.firstOrNull { it.stop.stopId == saved.stopId }?.stop
                 val resolved = existing?.copy(customName = saved.customName) ?: loadParent(saved.stopId)?.copy(customName = saved.customName)
                 if (resolved != null && seenIds.add(resolved.stopId)) {
-                    finalStops.add(resolved)
+                    candidateStops.add(resolved)
                 }
             }
 
@@ -1015,13 +1258,50 @@ class TransitRepository(
                     row.stop
                 }
 
-                if (seenIds.add(resolvedStop.stopId)) {
-                    finalStops.add(resolvedStop)
+                // אימות נגד התאמות שווא כשיש נירמול כתיב
+                val stopNorm = normalizeStopQuery(resolvedStop.name)
+                val stopFuzzy = normalizeHebrewForSearch(resolvedStop.name)
+                val codeMatch = resolvedStop.stopCode.startsWith(raw) || resolvedStop.stopId.startsWith(raw)
+                val exactWordsMatch = tokens.all { stopNorm.contains(it) }
+                val fuzzyWordsMatch = fuzzyTokens.isNotEmpty() && fuzzyTokens.all { stopFuzzy.contains(it) }
+                val savedMatch = resolvedStop.customName != null
+
+                if ((exactWordsMatch || fuzzyWordsMatch || codeMatch || savedMatch) && seenIds.add(resolvedStop.stopId)) {
+                    candidateStops.add(resolvedStop)
                 }
-                if (finalStops.size >= limit) break
             }
 
-            finalStops.take(limit)
+            val (enrichedStops, cityMap) = enrichStopsKindAndCity(db, schema, candidateStops)
+
+            fun scoreStop(stop: TransitStop): Int {
+                var score = 0
+                if (stop.customName != null) score -= 5000
+                if (stop.stopCode == raw || stop.stopId == raw) score -= 4000
+                else if (stop.stopCode.startsWith(raw)) score -= 2000
+
+                val stopNorm = normalizeStopQuery(stop.name)
+                val stopFuzzy = normalizeHebrewForSearch(stop.name)
+
+                when {
+                    stopNorm == normQuery -> score -= 1200
+                    stopNorm.startsWith(normQuery) -> score -= 800
+                    tokens.all { stopNorm.contains(it) } -> score -= 500
+                    stopFuzzy.startsWith(fuzzyQuery) -> score -= 300
+                    else -> score -= 100
+                }
+
+                if (preferredCity.isNotBlank()) {
+                    val sCity = cityMap[stop.stopId].orEmpty()
+                    if (sCity.isNotEmpty() && citiesMatch(sCity, preferredCity)) {
+                        score -= 650
+                    }
+                }
+                return score
+            }
+
+            enrichedStops
+                .sortedWith(compareBy<TransitStop> { scoreStop(it) }.thenBy { it.name })
+                .take(limit)
         } finally {
             db.close()
         }
@@ -1106,7 +1386,8 @@ class TransitRepository(
         if (stopId.isBlank()) return null
         val db = databaseProvider.openReadOnly() ?: return null
         return try {
-            db.rawQuery(
+            val schema = getStopsSchemaInfo(db)
+            val stop = db.rawQuery(
                 """
                 SELECT
                     stop_id,
@@ -1131,7 +1412,9 @@ class TransitRepository(
                         customName = savedStops.firstOrNull { it.stopId == sId }?.customName
                     )
                 } else null
-            }
+            } ?: return null
+
+            enrichStopsKindAndCity(db, schema, listOf(stop)).first.firstOrNull() ?: stop
         } finally {
             db.close()
         }
@@ -1144,11 +1427,9 @@ class TransitRepository(
             val schema = getStopsSchemaInfo(db)
             if (!schema.hasStopDesc) return ""
 
-            val cityRegex = Regex("עיר:\\s*([^\\n\\r]+?)(?=\\s+(?:רציף|קומה|רחוב|שכונה|אזור):|$)")
-
             fun extractFromDesc(desc: String?): String {
                 if (desc.isNullOrBlank()) return ""
-                return cityRegex.find(desc)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                return CITY_REGEX.find(desc)?.groupValues?.getOrNull(1)?.trim().orEmpty()
             }
 
             val sql = if (schema.hasParentStation) {
@@ -1189,9 +1470,10 @@ class TransitRepository(
     fun searchGroupedStops(
         searchText: String,
         limit: Int = 50,
-        savedStops: List<SavedStopRef> = emptyList()
+        savedStops: List<SavedStopRef> = emptyList(),
+        preferredCity: String = ""
     ): List<DualStopGroup> {
-        val stops = searchStops(searchText, limit * 2, savedStops)
+        val stops = searchStops(searchText, limit * 2, savedStops, preferredCity)
         val isCodeSearch = searchText.trim().all { it.isDigit() }
 
         if (isCodeSearch) {
@@ -1207,7 +1489,8 @@ class TransitRepository(
 
         val grouped = linkedMapOf<String, MutableList<TransitStop>>()
         for (stop in stops) {
-            val key = stop.customName ?: OperatorTheme.normalizeHebrew(stop.name)
+            val kindKey = stop.transportKind.name
+            val key = stop.customName ?: "${kindKey}|${OperatorTheme.normalizeHebrew(stop.name)}"
             grouped.getOrPut(key) { mutableListOf() }.add(stop)
         }
 
@@ -1243,7 +1526,8 @@ class TransitRepository(
                         stopCode = cursor.getString(1) ?: "",
                         name = cursor.getString(2) ?: "",
                         latitude = if (cursor.isNull(3)) null else cursor.getDouble(3),
-                        longitude = if (cursor.isNull(4)) null else cursor.getDouble(4)
+                        longitude = if (cursor.isNull(4)) null else cursor.getDouble(4),
+                        transportKind = stop.transportKind
                     )
                 } else null
             }
@@ -1263,7 +1547,8 @@ class TransitRepository(
         val deltaLon = maxDistanceMeters / (111000.0 * cosLat)
 
         return try {
-            db.rawQuery(
+            val schema = getStopsSchemaInfo(db)
+            val closestStop = db.rawQuery(
                 """
                 SELECT
                     stop_id,
@@ -1283,7 +1568,7 @@ class TransitRepository(
                     (longitude + deltaLon).toString()
                 )
             ).use { cursor ->
-                var closestStop: TransitStop? = null
+                var bestStop: TransitStop? = null
                 var minDistance = Double.MAX_VALUE
 
                 while (cursor.moveToNext()) {
@@ -1293,7 +1578,7 @@ class TransitRepository(
                     val dist = haversineMeters(latitude, longitude, sLat, sLon)
                     if (dist < minDistance && dist <= maxDistanceMeters) {
                         minDistance = dist
-                        closestStop = TransitStop(
+                        bestStop = TransitStop(
                             stopId = cursor.getString(0) ?: "",
                             stopCode = cursor.getString(1) ?: "",
                             name = cursor.getString(2) ?: "",
@@ -1302,8 +1587,10 @@ class TransitRepository(
                         )
                     }
                 }
-                closestStop
-            }
+                bestStop
+            } ?: return null
+
+            enrichStopsKindAndCity(db, schema, listOf(closestStop)).first.firstOrNull() ?: closestStop
         } finally {
             db.close()
         }
@@ -1338,7 +1625,9 @@ class TransitRepository(
                     rps.stop_sequence,
                     NULL AS arrival_time,
                     NULL AS departure_time,
-                    COALESCE(NULLIF(s.stop_code, ''), s.stop_id) AS real_stop_code
+                    COALESCE(NULLIF(s.stop_code, ''), s.stop_id) AS real_stop_code,
+                    s.stop_lat,
+                    s.stop_lon
                 FROM routes r
                 JOIN route_patterns rp ON rp.route_idx = r.route_idx
                 JOIN route_pattern_stops rps ON rps.pattern_id = rp.pattern_id
@@ -1368,12 +1657,189 @@ class TransitRepository(
                                 sequence = cursor.getInt(2),
                                 arrivalTime = if (cursor.isNull(3)) null else cursor.getInt(3),
                                 departureTime = if (cursor.isNull(4)) null else cursor.getInt(4),
-                                stopCode = cursor.getString(5) ?: ""
+                                stopCode = cursor.getString(5) ?: "",
+                                latitude = if (cursor.isNull(6)) null else cursor.getDouble(6),
+                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7)
                             )
                         )
                     }
                 }
             }
+        } finally {
+            db.close()
+        }
+    }
+
+    fun getStopsForPattern(
+        patternId: Int,
+        limit: Int = 500
+    ): List<RouteStop> {
+        if (patternId <= 0) return emptyList()
+        val db = databaseProvider.openReadOnly() ?: return emptyList()
+
+        return try {
+            db.rawQuery(
+                """
+                SELECT
+                    s.stop_id,
+                    COALESCE(s.stop_name, ''),
+                    rps.stop_sequence,
+                    NULL AS arrival_time,
+                    NULL AS departure_time,
+                    COALESCE(NULLIF(s.stop_code, ''), s.stop_id) AS real_stop_code,
+                    s.stop_lat,
+                    s.stop_lon
+                FROM route_pattern_stops rps
+                JOIN stops s ON s.stop_idx = rps.stop_idx
+                WHERE rps.pattern_id = ?
+                ORDER BY rps.stop_sequence
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf(
+                    patternId.toString(),
+                    limit.coerceIn(1, 2000).toString()
+                )
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add(
+                            RouteStop(
+                                stopId = cursor.getString(0) ?: "",
+                                name = cursor.getString(1) ?: "",
+                                sequence = cursor.getInt(2),
+                                arrivalTime = if (cursor.isNull(3)) null else cursor.getInt(3),
+                                departureTime = if (cursor.isNull(4)) null else cursor.getInt(4),
+                                stopCode = cursor.getString(5) ?: "",
+                                latitude = if (cursor.isNull(6)) null else cursor.getDouble(6),
+                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * קריאה בטוחה של תוואי כביש אמיתי (shapes) במידה ויימצא בעתיד בקובץ הנתונים.
+     * במבנה הנוכחי ללא טבלאות shapes הפונקציה מחזירה רשימה ריקה ללא שגיאות.
+     */
+    fun getShapeCoordinatesForPattern(patternId: Int): List<Pair<Double, Double>> {
+        if (patternId <= 0) return emptyList()
+        val db = databaseProvider.openReadOnly() ?: return emptyList()
+
+        return try {
+            val tables = HashSet<String>()
+            db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                while (c.moveToNext()) {
+                    c.getString(0)?.let { tables.add(it.lowercase()) }
+                }
+            }
+
+            fun columnsOf(tableName: String): Set<String> {
+                val cols = HashSet<String>()
+                db.rawQuery("PRAGMA table_info($tableName)", null).use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    if (nameIdx >= 0) {
+                        while (c.moveToNext()) {
+                            c.getString(nameIdx)?.let { cols.add(it.lowercase()) }
+                        }
+                    }
+                }
+                return cols
+            }
+
+            // אפשרות 1: טבלה ישירה לפי pattern_id
+            if ("pattern_shapes" in tables) {
+                val cols = columnsOf("pattern_shapes")
+                val latCol = when {
+                    "shape_pt_lat" in cols -> "shape_pt_lat"
+                    "lat" in cols -> "lat"
+                    else -> null
+                }
+                val lonCol = when {
+                    "shape_pt_lon" in cols -> "shape_pt_lon"
+                    "lon" in cols -> "lon"
+                    else -> null
+                }
+                val seqCol = when {
+                    "shape_pt_sequence" in cols -> "shape_pt_sequence"
+                    "point_sequence" in cols -> "point_sequence"
+                    "seq" in cols -> "seq"
+                    else -> "rowid"
+                }
+                if ("pattern_id" in cols && latCol != null && lonCol != null) {
+                    val pts = db.rawQuery(
+                        "SELECT $latCol, $lonCol FROM pattern_shapes WHERE pattern_id = ? ORDER BY $seqCol",
+                        arrayOf(patternId.toString())
+                    ).use { c ->
+                        buildList {
+                            while (c.moveToNext()) {
+                                if (!c.isNull(0) && !c.isNull(1)) {
+                                    add(c.getDouble(0) to c.getDouble(1))
+                                }
+                            }
+                        }
+                    }
+                    if (pts.size >= 2) return pts
+                }
+            }
+
+            // אפשרות 2: קישור route_patterns.shape_id -> shapes / shape_points
+            val rpCols = columnsOf("route_patterns")
+            val shapeTable = when {
+                "shapes" in tables -> "shapes"
+                "shape_points" in tables -> "shape_points"
+                else -> null
+            }
+            if ("shape_id" in rpCols && shapeTable != null) {
+                val sCols = columnsOf(shapeTable)
+                val latCol = when {
+                    "shape_pt_lat" in sCols -> "shape_pt_lat"
+                    "lat" in sCols -> "lat"
+                    else -> null
+                }
+                val lonCol = when {
+                    "shape_pt_lon" in sCols -> "shape_pt_lon"
+                    "lon" in sCols -> "lon"
+                    else -> null
+                }
+                val seqCol = when {
+                    "shape_pt_sequence" in sCols -> "shape_pt_sequence"
+                    "point_sequence" in sCols -> "point_sequence"
+                    "seq" in sCols -> "seq"
+                    else -> "rowid"
+                }
+                if ("shape_id" in sCols && latCol != null && lonCol != null) {
+                    val pts = db.rawQuery(
+                        """
+                        SELECT s.$latCol, s.$lonCol
+                        FROM route_patterns rp
+                        JOIN $shapeTable s ON s.shape_id = rp.shape_id
+                        WHERE rp.pattern_id = ?
+                        ORDER BY s.$seqCol
+                        """.trimIndent(),
+                        arrayOf(patternId.toString())
+                    ).use { c ->
+                        buildList {
+                            while (c.moveToNext()) {
+                                if (!c.isNull(0) && !c.isNull(1)) {
+                                    add(c.getDouble(0) to c.getDouble(1))
+                                }
+                            }
+                        }
+                    }
+                    if (pts.size >= 2) return pts
+                }
+            }
+
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
         } finally {
             db.close()
         }
