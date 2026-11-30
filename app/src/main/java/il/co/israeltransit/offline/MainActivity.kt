@@ -1,8 +1,11 @@
 package il.co.israeltransit.offline
 
-import androidx.compose.ui.res.stringResource
-
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -20,8 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,17 +53,73 @@ sealed class AppScreen {
     data object Settings : AppScreen()
 }
 
+data class IncomingImportRequest(
+    val uri: Uri,
+    val displayName: String?,
+    val token: Long = System.nanoTime()
+)
+
 class MainActivity : ComponentActivity() {
+
+    private var incomingImportState by mutableStateOf<IncomingImportRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            TransitApp()
+        if (savedInstanceState == null) {
+            extractIncomingImport(intent)?.let { incomingImportState = it }
         }
+        setContent {
+            TransitApp(
+                incomingImport = incomingImportState,
+                onConsumeIncomingImport = { incomingImportState = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingImport(intent)?.let { incomingImportState = it }
+    }
+
+    private fun extractIncomingImport(intent: Intent?): IncomingImportRequest? {
+        if (intent == null) return null
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+        if (uri == null) return null
+        val displayName = resolveDisplayName(this, uri)
+        return IncomingImportRequest(uri = uri, displayName = displayName)
+    }
+
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+        try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    val name = c.getString(0)?.trim()
+                    if (!name.isNullOrEmpty()) return name
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment
     }
 }
 
 @Composable
-fun TransitApp() {
+fun TransitApp(
+    incomingImport: IncomingImportRequest? = null,
+    onConsumeIncomingImport: () -> Unit = {}
+) {
     val context = LocalContext.current
     var settingsVersion by remember { mutableIntStateOf(0) }
     val settings = remember(context, settingsVersion) { TransitSettings(context) }
@@ -70,27 +132,39 @@ fun TransitApp() {
     }
 
     val colorTheme = settings.colorTheme
+    val secondaryColor = settings.resolveSecondaryColor()
+    val highContrast = settings.highContrastMode
+
     val colorScheme = if (isDark) {
         darkColorScheme(
             primary = colorTheme.primary,
-            secondary = colorTheme.secondary,
-            background = colorTheme.backgroundDark,
-            surface = colorTheme.surfaceDark,
-            surfaceVariant = colorTheme.accentSoftDark
+            secondary = secondaryColor,
+            background = if (highContrast) Color(0xFF000000) else colorTheme.backgroundDark,
+            surface = if (highContrast) Color(0xFF0E131C) else colorTheme.surfaceDark,
+            surfaceVariant = colorTheme.accentSoftDark,
+            onBackground = if (highContrast) Color.White else Color.Unspecified,
+            onSurface = if (highContrast) Color.White else Color.Unspecified,
+            outline = if (highContrast) Color(0xFFCBD5E1) else Color.Unspecified
         )
     } else {
         lightColorScheme(
             primary = colorTheme.primary,
-            secondary = colorTheme.secondary,
-            background = colorTheme.backgroundLight,
-            surface = colorTheme.surfaceLight,
-            surfaceVariant = colorTheme.accentSoftLight
+            secondary = secondaryColor,
+            background = if (highContrast) Color(0xFFFFFFFF) else colorTheme.backgroundLight,
+            surface = Color(0xFFFFFFFF),
+            surfaceVariant = colorTheme.accentSoftLight,
+            onBackground = if (highContrast) Color(0xFF090D14) else Color.Unspecified,
+            onSurface = if (highContrast) Color(0xFF090D14) else Color.Unspecified,
+            outline = if (highContrast) Color(0xFF334155) else Color.Unspecified
         )
     }
 
     val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.Home) }
     val currentScreen = backStack.lastOrNull() ?: AppScreen.Home
     val stateHolder = rememberSaveableStateHolder()
+
+    var activeImportUri by remember { mutableStateOf<Uri?>(null) }
+    var activeImportName by remember { mutableStateOf<String?>(null) }
 
     fun screenStateKey(index: Int, screen: AppScreen): String =
         "${index}_${screen.javaClass.name}"
@@ -117,6 +191,17 @@ fun TransitApp() {
         }
     }
 
+    LaunchedEffect(incomingImport?.token) {
+        if (incomingImport != null) {
+            activeImportUri = incomingImport.uri
+            activeImportName = incomingImport.displayName
+            onConsumeIncomingImport()
+            if (backStack.lastOrNull() != AppScreen.UpdateData) {
+                navigateTo(AppScreen.UpdateData)
+            }
+        }
+    }
+
     BackHandler(enabled = backStack.size > 1) {
         navigateBack()
     }
@@ -126,55 +211,64 @@ fun TransitApp() {
         mutableStateOf(settings.checkClockChangeAlert(database.getLastUpdateDate()))
     }
 
-    clockAlert?.let { alert ->
-        AlertDialog(
-            onDismissRequest = { clockAlert = null },
-            title = {
-                Text(
-                    text = alert.title,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            },
-            text = {
-                Text(
-                    text = alert.message,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        clockAlert = null
-                        navigateTo(AppScreen.UpdateData)
-                    },
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text(stringResource(R.string.ui_089fec))
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            settings.dismissedClockChangeId = alert.transitionId
-                            clockAlert = null
-                        }
-                    ) {
-                        Text(stringResource(R.string.ui_d54503))
-                    }
-                    TextButton(
-                        onClick = { clockAlert = null }
-                    ) {
-                        Text(stringResource(R.string.ui_602b2e))
-                    }
-                }
-            }
-        )
+    val currentDensity = LocalDensity.current
+    val effectiveFontScale = settings.fontScale.scale ?: currentDensity.fontScale
+    val customDensity = remember(currentDensity.density, effectiveFontScale) {
+        Density(density = currentDensity.density, fontScale = effectiveFontScale)
     }
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    CompositionLocalProvider(
+        LocalLayoutDirection provides LayoutDirection.Rtl,
+        LocalDensity provides customDensity
+    ) {
         MaterialTheme(colorScheme = colorScheme) {
+            clockAlert?.let { alert ->
+                AlertDialog(
+                    onDismissRequest = { clockAlert = null },
+                    title = {
+                        Text(
+                            text = alert.title,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = alert.message,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                clockAlert = null
+                                navigateTo(AppScreen.UpdateData)
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text(stringResource(R.string.ui_089fec))
+                        }
+                    },
+                    dismissButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = {
+                                    settings.dismissedClockChangeId = alert.transitionId
+                                    clockAlert = null
+                                }
+                            ) {
+                                Text(stringResource(R.string.ui_d54503))
+                            }
+                            TextButton(
+                                onClick = { clockAlert = null }
+                            ) {
+                                Text(stringResource(R.string.ui_602b2e))
+                            }
+                        }
+                    }
+                )
+            }
+
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background
@@ -306,7 +400,13 @@ fun TransitApp() {
                         )
 
                         is AppScreen.UpdateData -> UpdateDataScreen(
-                            onBack = { navigateHome() }
+                            onBack = { navigateHome() },
+                            incomingImportUri = activeImportUri,
+                            incomingImportName = activeImportName,
+                            onClearIncomingImport = {
+                                activeImportUri = null
+                                activeImportName = null
+                            }
                         )
 
                         is AppScreen.Settings -> SettingsScreen(
