@@ -2,12 +2,18 @@ package il.co.israeltransit.offline.maps
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import il.co.israeltransit.offline.database.TransitStorage
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.PushbackInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.zip.ZipInputStream
 
 class OfflineMapStorage(context: Context) {
@@ -37,6 +43,45 @@ class OfflineMapStorage(context: Context) {
         val message: String
     )
 
+    private class ProgressCountingInputStream(
+        input: InputStream,
+        private val totalBytes: Long,
+        private val phaseLabel: String,
+        private val onProgress: ((Int, String) -> Unit)?
+    ) : FilterInputStream(input) {
+        private var bytesRead = 0L
+        private var lastPercent = -1
+        private var lastReportedBytes = 0L
+
+        private fun report(added: Int) {
+            if (added <= 0 || onProgress == null) return
+            bytesRead += added
+            if (totalBytes > 0L) {
+                val pct = ((bytesRead * 85L) / totalBytes).toInt().coerceIn(0, 85)
+                if (pct != lastPercent) {
+                    lastPercent = pct
+                    onProgress.invoke(pct, "$phaseLabel ($pct%)")
+                }
+            } else if (bytesRead - lastReportedBytes >= 1024 * 1024L) {
+                lastReportedBytes = bytesRead
+                val mb = bytesRead / (1024.0 * 1024.0)
+                onProgress.invoke(-1, String.format(java.util.Locale.US, "%s (%.1f MB)", phaseLabel, mb))
+            }
+        }
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b != -1) report(1)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) report(count)
+            return count
+        }
+    }
+
     fun getMapFile(): File {
         return File(
             transitStorage.getSelectedDirectory(),
@@ -56,6 +101,24 @@ class OfflineMapStorage(context: Context) {
             transitStorage.getSelectedDirectory(),
             GRAPHHOPPER_DIR_NAME
         )
+    }
+
+    fun getInstalledPackSizeBytes(): Long {
+        if (transitStorage.hasUnavailableSelectedLocation()) return 0L
+        var total = 0L
+        val mapFile = getMapFile()
+        if (mapFile.isFile) total += mapFile.length()
+        val addrFile = getAddressesFile()
+        if (addrFile.isFile) total += addrFile.length()
+        val ghDir = getGraphHopperDirectory()
+        if (ghDir.isDirectory) total += calculateSize(ghDir)
+        return total
+    }
+
+    private fun calculateSize(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length()
+        return file.listFiles()?.sumOf { calculateSize(it) } ?: 0L
     }
 
     fun isMapAvailable(): Boolean {
@@ -100,8 +163,75 @@ class OfflineMapStorage(context: Context) {
         }
     }
 
+    fun isCompatibleMapUri(uri: Uri, displayName: String?): Boolean {
+        val lowerName = displayName?.lowercase().orEmpty()
+        if (lowerName.contains("israel-transit") || lowerName.endsWith(".sqlite") || lowerName.endsWith(".sqlite.gz")) {
+            return false
+        }
+        val nameLooksLikeMap = lowerName.contains("map-pack") ||
+            lowerName.contains("basemap") ||
+            lowerName.endsWith(".pmtiles")
+
+        return try {
+            appContext.contentResolver.openInputStream(uri)?.use { raw ->
+                val header = ByteArray(8)
+                val count = raw.read(header)
+                if (count < 4) return false
+
+                val isZip = header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    (header[2] == 0x03.toByte() || header[2] == 0x05.toByte())
+
+                if (isZip) {
+                    if (nameLooksLikeMap) return true
+                    appContext.contentResolver.openInputStream(uri)?.use { rawZip ->
+                        ZipInputStream(BufferedInputStream(rawZip)).use { zis ->
+                            val firstEntry = zis.nextEntry?.name?.lowercase().orEmpty()
+                            return firstEntry.contains(MAP_FILE_NAME) ||
+                                firstEntry.contains(ADDRESSES_DB_NAME) ||
+                                firstEntry.contains(GRAPHHOPPER_DIR_NAME)
+                        }
+                    }
+                    return false
+                }
+
+                if (count == 8) {
+                    val expectedMagic = "PMTiles".toByteArray(Charsets.US_ASCII)
+                    if (header.copyOfRange(0, 7).contentEquals(expectedMagic) && (header[7].toInt() and 0xFF) == 3) {
+                        return true
+                    }
+                }
+                false
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun resolveUriSize(uri: Uri): Long {
+        try {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    val size = cursor.getLong(0)
+                    if (size > 0L) return size
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                if (afd.length > 0L) return afd.length
+            }
+        } catch (_: Exception) {
+        }
+        return -1L
+    }
+
     @Synchronized
-    fun importArchive(uri: Uri): ImportResult {
+    fun importArchive(
+        uri: Uri,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): ImportResult {
         if (transitStorage.hasUnavailableSelectedLocation()) {
             return failure(
                 "מיקום האחסון שנבחר אינו זמין. חבר מחדש את כרטיס הזיכרון."
@@ -122,36 +252,20 @@ class OfflineMapStorage(context: Context) {
 
             downloadTemp.delete()
 
+            val totalBytes = resolveUriSize(uri)
+            onProgress?.invoke(0, "קורא את חבילת המפה...")
+
             val input = appContext.contentResolver.openInputStream(uri)
                 ?: error("לא ניתן לפתוח את הקובץ שנבחר")
 
-            input.use { source ->
-                BufferedOutputStream(FileOutputStream(downloadTemp), BUFFER_SIZE).use { destination ->
-                    source.copyTo(destination, bufferSize = BUFFER_SIZE)
-                    destination.flush()
-                }
-            }
+            val countingInput = ProgressCountingInputStream(
+                input = input,
+                totalBytes = totalBytes,
+                phaseLabel = "פורס ומעתיק את חבילת המפה",
+                onProgress = onProgress
+            )
 
-            require(downloadTemp.isFile && downloadTemp.length() >= 4L) {
-                "הקובץ שנבחר ריק או פגום"
-            }
-
-            val magic = ByteArray(7)
-            val magicRead = FileInputStream(downloadTemp).use { it.read(magic) }
-
-            val isZip = magicRead >= 4 &&
-                magic[0] == 0x50.toByte() &&
-                magic[1] == 0x4B.toByte() &&
-                (magic[2] == 0x03.toByte() || magic[2] == 0x05.toByte())
-
-            val result = if (isZip) {
-                importZipMapPack(directory, downloadTemp)
-            } else {
-                importSinglePmtiles(directory, downloadTemp)
-            }
-
-            downloadTemp.delete()
-            result
+            importFromStream(directory, countingInput, onProgress)
         } catch (exception: Exception) {
             downloadTemp.delete()
             failure(
@@ -161,9 +275,123 @@ class OfflineMapStorage(context: Context) {
         }
     }
 
-    private fun importZipMapPack(
+    @Synchronized
+    fun importArchiveFromUrl(
+        urlString: String,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): ImportResult {
+        if (transitStorage.hasUnavailableSelectedLocation()) {
+            return failure(
+                "מיקום האחסון שנבחר אינו זמין. חבר מחדש את כרטיס הזיכרון."
+            )
+        }
+
+        val directory = transitStorage.getSelectedDirectory()
+        var activeConnection: HttpURLConnection? = null
+
+        return try {
+            if (!directory.exists() && !directory.mkdirs()) {
+                error("לא ניתן ליצור את תיקיית המפות")
+            }
+
+            if (!directory.isDirectory || !directory.canWrite()) {
+                error("אין הרשאת כתיבה למיקום האחסון שנבחר")
+            }
+
+            onProgress?.invoke(0, "מתחבר ל־GitHub להורדת חבילת המפה...")
+
+            var currentUrl = urlString
+            var redirects = 0
+            while (true) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                    setRequestProperty("User-Agent", "IsraelOfflineTransit-Android")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank() || redirects >= 6) {
+                        error("הפניית השרת נכשלה")
+                    }
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    error("שגיאת שרת ($code)")
+                }
+                activeConnection = conn
+                break
+            }
+
+            val conn = activeConnection!!
+            val totalBytes = conn.contentLengthLong
+            val countingInput = ProgressCountingInputStream(
+                input = conn.inputStream,
+                totalBytes = totalBytes,
+                phaseLabel = "מייבא ופורס את חבילת המפה",
+                onProgress = onProgress
+            )
+
+            importFromStream(directory, countingInput, onProgress)
+        } catch (_: SecurityException) {
+            failure("אין הרשאת גישה לרשת במכשיר זה. ניתן לייבא חבילת מפה ידנית מהאחסון.")
+        } catch (exception: Exception) {
+            failure(
+                "ייבוא חבילת המפה מהרשת נכשל: " +
+                    (exception.message ?: "בדוק את החיבור לאינטרנט")
+            )
+        } finally {
+            try {
+                activeConnection?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun importFromStream(
         directory: File,
-        zipFile: File
+        rawInput: InputStream,
+        onProgress: ((Int, String) -> Unit)?
+    ): ImportResult {
+        BufferedInputStream(rawInput, BUFFER_SIZE).use { buffered ->
+            PushbackInputStream(buffered, 8).use { pushback ->
+                val magic = ByteArray(7)
+                var magicRead = 0
+                while (magicRead < magic.size) {
+                    val r = pushback.read(magic, magicRead, magic.size - magicRead)
+                    if (r <= 0) break
+                    magicRead += r
+                }
+                if (magicRead > 0) {
+                    pushback.unread(magic, 0, magicRead)
+                }
+
+                require(magicRead >= 4) {
+                    "הקובץ שנבחר ריק או פגום"
+                }
+
+                val isZip = magic[0] == 0x50.toByte() &&
+                    magic[1] == 0x4B.toByte() &&
+                    (magic[2] == 0x03.toByte() || magic[2] == 0x05.toByte())
+
+                return if (isZip) {
+                    importZipStreamMapPack(directory, pushback, onProgress)
+                } else {
+                    importSinglePmtilesStream(directory, pushback, onProgress)
+                }
+            }
+        }
+    }
+
+    private fun importZipStreamMapPack(
+        directory: File,
+        zipInputStream: InputStream,
+        onProgress: ((Int, String) -> Unit)?
     ): ImportResult {
         val stagingDir = File(directory, PACK_STAGING_DIR)
         val mapTarget = File(directory, MAP_FILE_NAME)
@@ -179,7 +407,7 @@ class OfflineMapStorage(context: Context) {
         try {
             val stagingCanonical = stagingDir.canonicalPath + File.separator
 
-            ZipInputStream(BufferedInputStream(FileInputStream(zipFile), BUFFER_SIZE)).use { zis ->
+            ZipInputStream(BufferedInputStream(zipInputStream, BUFFER_SIZE)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     val cleanName = entry.name
@@ -199,14 +427,13 @@ class OfflineMapStorage(context: Context) {
                             outFile.mkdirs()
                         } else {
                             outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos ->
+                            BufferedOutputStream(FileOutputStream(outFile), BUFFER_SIZE).use { fos ->
                                 val buf = ByteArray(BUFFER_SIZE)
                                 var len: Int
                                 while (zis.read(buf).also { len = it } != -1) {
                                     fos.write(buf, 0, len)
                                 }
                                 fos.flush()
-                                fos.fd.sync()
                             }
                         }
                     }
@@ -216,6 +443,7 @@ class OfflineMapStorage(context: Context) {
                 }
             }
 
+            onProgress?.invoke(88, "מאמת את קבצי המפה והכתובות... (88%)")
             val stagedMap = File(stagingDir, MAP_FILE_NAME)
             require(stagedMap.isFile) {
                 "חבילת המפה אינה מכילה את קובץ המפה ($MAP_FILE_NAME)"
@@ -231,6 +459,7 @@ class OfflineMapStorage(context: Context) {
             val stagedGh = File(stagingDir, GRAPHHOPPER_DIR_NAME)
             val hasGh = stagedGh.isDirectory && !(stagedGh.listFiles().isNullOrEmpty())
 
+            onProgress?.invoke(94, "מתקין את חבילת המפה והניווט... (94%)")
             deleteRecursively(mapBackup)
             deleteRecursively(addrBackup)
             deleteRecursively(ghBackup)
@@ -270,6 +499,7 @@ class OfflineMapStorage(context: Context) {
                 deleteRecursively(ghBackup)
                 deleteRecursively(stagingDir)
 
+                onProgress?.invoke(100, "חבילת המפה הותקנה בהצלחה! (100%)")
                 val message = when {
                     hasAddresses && hasGh ->
                         "חבילת המפה הותקנה בהצלחה! כולל מפה, רשת הליכה וחיפוש רחובות וכתובות."
@@ -300,20 +530,24 @@ class OfflineMapStorage(context: Context) {
         }
     }
 
-    private fun importSinglePmtiles(
+    private fun importSinglePmtilesStream(
         directory: File,
-        downloadedFile: File
+        inputStream: InputStream,
+        onProgress: ((Int, String) -> Unit)?
     ): ImportResult {
         val target = File(directory, MAP_FILE_NAME)
         val temporary = File(directory, TEMP_FILE_NAME)
         val backup = File(directory, BACKUP_FILE_NAME)
 
         deleteRecursively(temporary)
-        check(downloadedFile.renameTo(temporary)) {
-            "לא ניתן להכין את קובץ המפה להתקנה"
-        }
 
         return try {
+            BufferedOutputStream(FileOutputStream(temporary), BUFFER_SIZE).use { out ->
+                inputStream.copyTo(out, bufferSize = BUFFER_SIZE)
+                out.flush()
+            }
+
+            onProgress?.invoke(90, "מאמת את קובץ המפה... (90%)")
             validateArchive(temporary)
 
             if (target.exists()) {
@@ -329,6 +563,7 @@ class OfflineMapStorage(context: Context) {
                 }
             }
 
+            onProgress?.invoke(96, "מתקין את המפה... (96%)")
             try {
                 check(temporary.renameTo(target)) {
                     "לא ניתן להתקין את המפה החדשה"
@@ -337,6 +572,7 @@ class OfflineMapStorage(context: Context) {
                 validateArchive(target)
 
                 if (backup.exists() && !backup.delete()) {
+                    onProgress?.invoke(100, "המפה הותקנה בהצלחה! (100%)")
                     return ImportResult(
                         true,
                         "המפה החדשה הותקנה ואומתה, " +
@@ -353,6 +589,7 @@ class OfflineMapStorage(context: Context) {
                 throw exception
             }
 
+            onProgress?.invoke(100, "המפה הותקנה בהצלחה! (100%)")
             ImportResult(
                 true,
                 "המפה הותקנה בהצלחה ואומתה. " +
