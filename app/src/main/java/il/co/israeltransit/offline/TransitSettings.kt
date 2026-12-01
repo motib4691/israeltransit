@@ -32,18 +32,28 @@ enum class AppFontScale(val title: String, val scale: Float?) {
     EXTRA_LARGE("גדול מאוד", 1.30f)
 }
 
-enum class AppAccentColor(val title: String, val color: Color?) {
-    FOLLOW_THEME("תואם לערכת הממשק", null),
-    TEAL("טורקיז", Color(0xFF00897B)),
-    BLUE("כחול", Color(0xFF1976D2)),
-    GREEN("ירוק", Color(0xFF2E7D32)),
-    ORANGE("כתום", Color(0xFFE65100)),
-    PURPLE("סגול", Color(0xFF6A1B9A))
+enum class AppBackgroundColor(
+    val title: String,
+    val lightColor: Color?,
+    val darkColor: Color?
+) {
+    DEFAULT("ברירת מחדל", null, null),
+    SOFT_GREEN("ירוק רך", Color(0xFFE3F6E8), Color(0xFF0E2115)),
+    SOFT_BLUE("כחול רך", Color(0xFFE3EFFD), Color(0xFF0E1B2E)),
+    WARM_CREAM("שמנת חם", Color(0xFFF8F2E4), Color(0xFF1F1A11)),
+    CLEAN_GRAY("אפור נקי", Color(0xFFECEFF4), Color(0xFF141820)),
+    SOFT_PURPLE("סגול רך", Color(0xFFEEEAF9), Color(0xFF191428))
 }
 
 enum class AppDensityMode(val title: String) {
     COMFORTABLE("מרווחת (רגילה)"),
     COMPACT("קומפקטית")
+}
+
+enum class AlightAlertType(val title: String) {
+    VIBRATE("רטט בלבד"),
+    SOUND("צליל בלבד"),
+    SOUND_AND_VIBRATE("צליל ורטט")
 }
 
 enum class AppColorTheme(
@@ -134,10 +144,11 @@ class TransitSettings(context: Context) {
         private const val KEY_MIN_TRANSFER_MINUTES = "min_transfer_minutes"
         private const val KEY_MAX_TRANSFER_WAIT_ENABLED = "max_transfer_wait_enabled"
         private const val KEY_MAX_TRANSFER_WAIT_MINUTES = "max_transfer_wait_minutes"
+        private const val KEY_MAX_WAIT_UNIFIED_MIGRATED = "max_wait_unified_migrated"
         private const val KEY_ALLOW_WALKING_TRANSFERS = "allow_walking_transfers"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_COLOR_THEME = "color_theme"
-        private const val KEY_ACCENT_COLOR = "accent_color"
+        private const val KEY_BACKGROUND_COLOR = "background_color"
         private const val KEY_FONT_SCALE = "font_scale"
         private const val KEY_HIGH_CONTRAST = "high_contrast_mode"
         private const val KEY_DENSITY_MODE = "density_mode"
@@ -145,11 +156,14 @@ class TransitSettings(context: Context) {
         private const val KEY_ROUTE_SORT_PREFERENCE = "route_sort_preference"
         private const val KEY_HOME_CITY = "home_city"
         private const val KEY_ALIGHT_VIBRATION = "alight_vibration"
+        private const val KEY_ALIGHT_ALERT_TYPE = "alight_alert_type"
+        private const val KEY_ALIGHT_RINGTONE_URI = "alight_ringtone_uri"
+        private const val KEY_ALIGHT_RINGTONE_TITLE = "alight_ringtone_title"
         private const val KEY_DISMISSED_CLOCK_CHANGE = "dismissed_clock_change_transition"
 
         const val DEFAULT_MAX_TRANSFERS = 3
         const val DEFAULT_MIN_TRANSFER_MINUTES = 2
-        const val DEFAULT_MAX_TRANSFER_WAIT_MINUTES = 30
+        const val DEFAULT_MAX_TRANSFER_WAIT_MINUTES = 0
         const val DEFAULT_ALLOW_WALKING_TRANSFERS = true
     }
 
@@ -161,16 +175,25 @@ class TransitSettings(context: Context) {
         get() = preferences.getInt(KEY_MIN_TRANSFER_MINUTES, DEFAULT_MIN_TRANSFER_MINUTES).coerceIn(1, 15)
         set(value) { preferences.edit().putInt(KEY_MIN_TRANSFER_MINUTES, value.coerceIn(1, 15)).apply() }
 
-    var maxTransferWaitEnabled: Boolean
-        get() = preferences.getBoolean(KEY_MAX_TRANSFER_WAIT_ENABLED, false)
-        set(value) { preferences.edit().putBoolean(KEY_MAX_TRANSFER_WAIT_ENABLED, value).apply() }
+    val maxTransferWaitEnabled: Boolean
+        get() = maxTransferWaitMinutes > 0
 
     var maxTransferWaitMinutes: Int
-        get() = preferences.getInt(KEY_MAX_TRANSFER_WAIT_MINUTES, DEFAULT_MAX_TRANSFER_WAIT_MINUTES)
-            .coerceIn(minTransferMinutes.coerceAtLeast(10), 90)
+        get() {
+            val migrated = preferences.getBoolean(KEY_MAX_WAIT_UNIFIED_MIGRATED, false)
+            if (!migrated) {
+                val oldEnabled = preferences.getBoolean(KEY_MAX_TRANSFER_WAIT_ENABLED, false)
+                if (!oldEnabled) return 0
+            }
+            val raw = preferences.getInt(KEY_MAX_TRANSFER_WAIT_MINUTES, DEFAULT_MAX_TRANSFER_WAIT_MINUTES)
+            return if (raw <= 0) 0 else raw.coerceIn(minTransferMinutes.coerceAtLeast(10), 90)
+        }
         set(value) {
+            val sanitized = if (value <= 0) 0 else value.coerceIn(minTransferMinutes.coerceAtLeast(10), 90)
             preferences.edit()
-                .putInt(KEY_MAX_TRANSFER_WAIT_MINUTES, value.coerceIn(minTransferMinutes.coerceAtLeast(10), 90))
+                .putInt(KEY_MAX_TRANSFER_WAIT_MINUTES, sanitized)
+                .putBoolean(KEY_MAX_TRANSFER_WAIT_ENABLED, sanitized > 0)
+                .putBoolean(KEY_MAX_WAIT_UNIFIED_MIGRATED, true)
                 .apply()
         }
 
@@ -200,6 +223,21 @@ class TransitSettings(context: Context) {
         get() = preferences.getBoolean(KEY_ALIGHT_VIBRATION, false)
         set(value) { preferences.edit().putBoolean(KEY_ALIGHT_VIBRATION, value).apply() }
 
+    var alightAlertType: AlightAlertType
+        get() {
+            val name = preferences.getString(KEY_ALIGHT_ALERT_TYPE, AlightAlertType.VIBRATE.name)
+            return try { AlightAlertType.valueOf(name ?: AlightAlertType.VIBRATE.name) } catch (_: Exception) { AlightAlertType.VIBRATE }
+        }
+        set(value) { preferences.edit().putString(KEY_ALIGHT_ALERT_TYPE, value.name).apply() }
+
+    var alightAlertRingtoneUri: String
+        get() = preferences.getString(KEY_ALIGHT_RINGTONE_URI, "") ?: ""
+        set(value) { preferences.edit().putString(KEY_ALIGHT_RINGTONE_URI, value).apply() }
+
+    var alightAlertRingtoneTitle: String
+        get() = preferences.getString(KEY_ALIGHT_RINGTONE_TITLE, "צליל התראה ברירת מחדל") ?: "צליל התראה ברירת מחדל"
+        set(value) { preferences.edit().putString(KEY_ALIGHT_RINGTONE_TITLE, value).apply() }
+
     var themeMode: AppThemeMode
         get() {
             val name = preferences.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.name)
@@ -214,12 +252,12 @@ class TransitSettings(context: Context) {
         }
         set(value) { preferences.edit().putString(KEY_COLOR_THEME, value.name).apply() }
 
-    var accentColor: AppAccentColor
+    var backgroundColor: AppBackgroundColor
         get() {
-            val name = preferences.getString(KEY_ACCENT_COLOR, AppAccentColor.FOLLOW_THEME.name)
-            return try { AppAccentColor.valueOf(name ?: AppAccentColor.FOLLOW_THEME.name) } catch (_: Exception) { AppAccentColor.FOLLOW_THEME }
+            val name = preferences.getString(KEY_BACKGROUND_COLOR, AppBackgroundColor.DEFAULT.name)
+            return try { AppBackgroundColor.valueOf(name ?: AppBackgroundColor.DEFAULT.name) } catch (_: Exception) { AppBackgroundColor.DEFAULT }
         }
-        set(value) { preferences.edit().putString(KEY_ACCENT_COLOR, value.name).apply() }
+        set(value) { preferences.edit().putString(KEY_BACKGROUND_COLOR, value.name).apply() }
 
     var fontScale: AppFontScale
         get() {
@@ -239,8 +277,11 @@ class TransitSettings(context: Context) {
         }
         set(value) { preferences.edit().putString(KEY_DENSITY_MODE, value.name).apply() }
 
-    fun resolveSecondaryColor(): Color {
-        return accentColor.color ?: colorTheme.secondary
+    fun resolveSecondaryColor(): Color = colorTheme.secondary
+
+    fun resolveBackgroundColor(isDark: Boolean): Color {
+        val custom = if (isDark) backgroundColor.darkColor else backgroundColor.lightColor
+        return custom ?: if (isDark) colorTheme.backgroundDark else colorTheme.backgroundLight
     }
 
     var dismissedClockChangeId: String?
