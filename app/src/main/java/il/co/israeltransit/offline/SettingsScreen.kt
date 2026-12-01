@@ -1,10 +1,18 @@
 package il.co.israeltransit.offline
 
+import android.app.Activity
+import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,9 +25,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.maps.AddressSearchRepository
@@ -89,6 +100,154 @@ private val FALLBACK_ISRAEL_CITIES = listOf(
     "יהוד-מונוסון", "אור יהודה", "קריית אונו", "נשר", "מגדל העמק", "יקנעם עילית", "אריאל"
 )
 
+@Composable
+private fun <T> CompactSegmentedBar(
+    items: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEachIndexed { index, (value, label) ->
+                val isSelected = value == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (index < items.lastIndex) {
+                    VerticalDivider(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> CompactSegmentedTwoRowGrid(
+    items: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val rows = items.chunked(2)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            rows.forEachIndexed { rowIdx, rowItems ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    rowItems.forEachIndexed { colIdx, (value, label) ->
+                        val isSelected = value == selected
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .defaultMinSize(minHeight = 38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                    else Color.Transparent
+                                )
+                                .clickable { onSelect(value) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (colIdx < rowItems.lastIndex) {
+                            VerticalDivider(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(vertical = 6.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                    }
+                }
+                if (rowIdx < rows.lastIndex) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandardSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+        )
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -101,30 +260,68 @@ fun SettingsScreen(
 
     var maxTransfers by remember { mutableIntStateOf(settings.maxTransfers) }
     var minTransferMinutes by remember { mutableIntStateOf(settings.minTransferMinutes) }
-    var maxTransferWaitEnabled by remember { mutableStateOf(settings.maxTransferWaitEnabled) }
     var maxTransferWaitMinutes by remember { mutableIntStateOf(settings.maxTransferWaitMinutes) }
     var allowWalkingTransfers by remember { mutableStateOf(settings.allowWalkingTransfers) }
     var transitMode by remember { mutableStateOf(settings.transitModePreference) }
     var routeSortPreference by remember { mutableStateOf(settings.routeSortPreference) }
 
     var homeCity by remember { mutableStateOf(settings.homeCity) }
-    var alightVibration by remember { mutableStateOf(settings.alightVibrationEnabled) }
+    var alightAlertEnabled by remember { mutableStateOf(settings.alightVibrationEnabled) }
+    var alightAlertType by remember { mutableStateOf(settings.alightAlertType) }
+    var alightRingtoneUri by remember { mutableStateOf(settings.alightAlertRingtoneUri) }
+    var alightRingtoneTitle by remember { mutableStateOf(settings.alightAlertRingtoneTitle) }
 
     var themeMode by remember { mutableStateOf(settings.themeMode) }
     var colorTheme by remember { mutableStateOf(settings.colorTheme) }
-    var accentColor by remember { mutableStateOf(settings.accentColor) }
+    var backgroundColor by remember { mutableStateOf(settings.backgroundColor) }
     var fontScale by remember { mutableStateOf(settings.fontScale) }
     var highContrastMode by remember { mutableStateOf(settings.highContrastMode) }
     var densityMode by remember { mutableStateOf(settings.densityMode) }
 
     var transferSliderValue by remember { mutableFloatStateOf(maxTransfers.toFloat()) }
     var bufferSliderValue by remember { mutableFloatStateOf(minTransferMinutes.toFloat()) }
-    var maxWaitSliderValue by remember { mutableFloatStateOf(maxTransferWaitMinutes.toFloat()) }
+
+    val maxWaitOptions = remember(minTransferMinutes) {
+        val minAllowed = minTransferMinutes.coerceAtLeast(10)
+        listOf(0) + (10..90 step 5).filter { it >= minAllowed }
+    }
+    var maxWaitIndexSlider by remember(maxWaitOptions) {
+        val idx = maxWaitOptions.indexOf(maxTransferWaitMinutes).let {
+            if (it >= 0) it else if (maxTransferWaitMinutes <= 0) 0 else 1
+        }
+        mutableFloatStateOf(idx.toFloat())
+    }
 
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showCityPickerDialog by remember { mutableStateOf(false) }
     var citySearchQuery by remember { mutableStateOf("") }
     var availableCities by remember { mutableStateOf(FALLBACK_ISRAEL_CITIES) }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data ?: return@rememberLauncherForActivityResult
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            if (pickedUri != null) {
+                val title = try {
+                    RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context)?.takeIf { it.isNotBlank() }
+                } catch (_: Exception) {
+                    null
+                } ?: "צליל התראה מותאם"
+                alightRingtoneUri = pickedUri.toString()
+                alightRingtoneTitle = title
+                settings.alightAlertRingtoneUri = alightRingtoneUri
+                settings.alightAlertRingtoneTitle = alightRingtoneTitle
+                onSettingsChanged()
+            }
+        }
+    }
 
     LaunchedEffect(showCityPickerDialog) {
         if (showCityPickerDialog) {
@@ -295,6 +492,12 @@ fun SettingsScreen(
         color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrastMode) 0.40f else 0.14f)
     )
 
+    val isDarkNow = when (themeMode) {
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -353,35 +556,19 @@ fun SettingsScreen(
                     fontSize = 13.sp
                 )
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
+                CompactSegmentedBar(
+                    items = listOf(
                         TransitModePreference.ALL to "כל האמצעים",
                         TransitModePreference.PREFER_TRAIN to "העדפת רכבת",
                         TransitModePreference.BUS_ONLY to "אוטובוסים בלבד"
-                    ).forEach { (mode, label) ->
-                        FilterChip(
-                            selected = transitMode == mode,
-                            onClick = {
-                                transitMode = mode
-                                settings.transitModePreference = mode
-                                onSettingsChanged()
-                            },
-                            label = {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
+                    ),
+                    selected = transitMode,
+                    onSelect = { mode ->
+                        transitMode = mode
+                        settings.transitModePreference = mode
+                        onSettingsChanged()
                     }
-                }
+                )
 
                 Text(
                     text = stringResource(R.string.ui_d406f3),
@@ -391,38 +578,21 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-                // סדר הצגת תוצאות המסלול
                 Text(
                     text = "סדר הצגת תוצאות המסלול",
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    RouteSortPreference.entries.forEach { pref ->
-                        FilterChip(
-                            selected = routeSortPreference == pref,
-                            onClick = {
-                                routeSortPreference = pref
-                                settings.routeSortPreference = pref
-                                onSettingsChanged()
-                            },
-                            label = {
-                                Text(
-                                    text = pref.title,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
+                CompactSegmentedTwoRowGrid(
+                    items = RouteSortPreference.entries.map { it to it.title },
+                    selected = routeSortPreference,
+                    onSelect = { pref ->
+                        routeSortPreference = pref
+                        settings.routeSortPreference = pref
+                        onSettingsChanged()
                     }
-                }
+                )
 
                 Text(
                     text = routeSortPreference.description,
@@ -476,132 +646,6 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-                // מרווח ביטחון מינימלי להחלפה
-                Text(
-                    text = stringResource(R.string.ui_e2a82e),
-                    fontWeight = FontWeight.Medium
-                )
-
-                Text(
-                    text = stringResource(R.string.ui_18ea1b, minTransferMinutes),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.secondary,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Slider(
-                    value = bufferSliderValue,
-                    onValueChange = {
-                        bufferSliderValue = it
-                        val rounded = it.roundToInt()
-                        minTransferMinutes = rounded
-                        if (maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
-                            maxTransferWaitMinutes = rounded.coerceAtLeast(10)
-                            maxWaitSliderValue = maxTransferWaitMinutes.toFloat()
-                        }
-                    },
-                    onValueChangeFinished = {
-                        val rounded = bufferSliderValue.roundToInt()
-                        minTransferMinutes = rounded
-                        settings.minTransferMinutes = rounded
-                        if (settings.maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
-                            val clampedMax = rounded.coerceAtLeast(10)
-                            maxTransferWaitMinutes = clampedMax
-                            maxWaitSliderValue = clampedMax.toFloat()
-                            settings.maxTransferWaitMinutes = clampedMax
-                        }
-                        onSettingsChanged()
-                    },
-                    valueRange = 1f..15f,
-                    steps = 13
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(stringResource(R.string.ui_1d6e83), style = MaterialTheme.typography.bodySmall)
-                    Text(stringResource(R.string.ui_3f0e55), style = MaterialTheme.typography.bodySmall)
-                    Text(stringResource(R.string.ui_ec48db), style = MaterialTheme.typography.bodySmall)
-                }
-
-                // זמן המתנה מקסימלי אופציונלי בהחלפה (באותו עיצוב של המינימום)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "הגבלת זמן המתנה מקסימלי בהחלפה",
-                            fontWeight = FontWeight.Medium,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = if (maxTransferWaitEnabled)
-                                "מסננים החלפות עם המתנה ארוכה מדי"
-                            else
-                                "כבוי (אופציונלי — ללא הגבלת מקסימום)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Switch(
-                        checked = maxTransferWaitEnabled,
-                        onCheckedChange = {
-                            maxTransferWaitEnabled = it
-                            settings.maxTransferWaitEnabled = it
-                            onSettingsChanged()
-                        }
-                    )
-                }
-
-                AnimatedVisibility(visible = maxTransferWaitEnabled) {
-                    val minAllowedMax = minTransferMinutes.coerceAtLeast(10)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "מקסימום זמן המתנה בהחלפה:",
-                            fontWeight = FontWeight.Medium
-                        )
-
-                        Text(
-                            text = "עד $maxTransferWaitMinutes דקות המתנה",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.secondary,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Slider(
-                            value = maxWaitSliderValue.coerceIn(minAllowedMax.toFloat(), 90f),
-                            onValueChange = {
-                                maxWaitSliderValue = it
-                                maxTransferWaitMinutes = it.roundToInt().coerceIn(minAllowedMax, 90)
-                            },
-                            onValueChangeFinished = {
-                                val rounded = maxWaitSliderValue.roundToInt().coerceIn(minAllowedMax, 90)
-                                maxTransferWaitMinutes = rounded
-                                maxWaitSliderValue = rounded.toFloat()
-                                settings.maxTransferWaitMinutes = rounded
-                                onSettingsChanged()
-                            },
-                            valueRange = minAllowedMax.toFloat()..90f,
-                            steps = ((90 - minAllowedMax) / 5 - 1).coerceAtLeast(0)
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("$minAllowedMax דקות", style = MaterialTheme.typography.bodySmall)
-                            Text("45 דקות", style = MaterialTheme.typography.bodySmall)
-                            Text("90 דקות", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
                 // הליכה בין תחנות בהחלפה
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -624,7 +668,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    Switch(
+                    StandardSwitch(
                         checked = allowWalkingTransfers,
                         onCheckedChange = {
                             allowWalkingTransfers = it
@@ -636,7 +680,120 @@ fun SettingsScreen(
             }
         }
 
-        // 2. כרטיס אזור מגורים (מוצב מיד אחרי תכנון מסלול והעדפות)
+        // 2. חלונית נפרדת לזמני המתנה בהחלפה (מינימום + מקסימום מאוחד ללא מתג נפרד)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(2.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "זמני המתנה בהחלפה",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Text(
+                    text = stringResource(R.string.ui_e2a82e),
+                    fontWeight = FontWeight.Medium
+                )
+
+                Text(
+                    text = stringResource(R.string.ui_18ea1b, minTransferMinutes),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.secondary,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Slider(
+                    value = bufferSliderValue,
+                    onValueChange = {
+                        bufferSliderValue = it
+                        val rounded = it.roundToInt()
+                        minTransferMinutes = rounded
+                        if (maxTransferWaitMinutes > 0 && maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
+                            maxTransferWaitMinutes = rounded.coerceAtLeast(10)
+                        }
+                    },
+                    onValueChangeFinished = {
+                        val rounded = bufferSliderValue.roundToInt()
+                        minTransferMinutes = rounded
+                        settings.minTransferMinutes = rounded
+                        if (maxTransferWaitMinutes > 0 && maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
+                            val clampedMax = rounded.coerceAtLeast(10)
+                            maxTransferWaitMinutes = clampedMax
+                            settings.maxTransferWaitMinutes = clampedMax
+                        }
+                        onSettingsChanged()
+                    },
+                    valueRange = 1f..15f,
+                    steps = 13
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(stringResource(R.string.ui_1d6e83), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.ui_3f0e55), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.ui_ec48db), style = MaterialTheme.typography.bodySmall)
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                Text(
+                    text = "מקסימום זמן המתנה בהחלפה (אופציונלי):",
+                    fontWeight = FontWeight.Medium
+                )
+
+                Text(
+                    text = if (maxTransferWaitMinutes <= 0)
+                        "כבוי (ללא הגבלת מקסימום)"
+                    else
+                        "עד $maxTransferWaitMinutes דקות המתנה",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (maxTransferWaitMinutes <= 0) MaterialTheme.colorScheme.outline
+                    else MaterialTheme.colorScheme.secondary,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Slider(
+                    value = maxWaitIndexSlider.coerceIn(0f, maxWaitOptions.lastIndex.toFloat()),
+                    onValueChange = { rawIdx ->
+                        val idx = rawIdx.roundToInt().coerceIn(0, maxWaitOptions.lastIndex)
+                        maxWaitIndexSlider = idx.toFloat()
+                        maxTransferWaitMinutes = maxWaitOptions[idx]
+                    },
+                    onValueChangeFinished = {
+                        val idx = maxWaitIndexSlider.roundToInt().coerceIn(0, maxWaitOptions.lastIndex)
+                        val chosen = maxWaitOptions[idx]
+                        maxTransferWaitMinutes = chosen
+                        settings.maxTransferWaitMinutes = chosen
+                        onSettingsChanged()
+                    },
+                    valueRange = 0f..maxWaitOptions.lastIndex.toFloat(),
+                    steps = (maxWaitOptions.size - 2).coerceAtLeast(0)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("כבוי", style = MaterialTheme.typography.bodySmall)
+                    Text("30 דק'", style = MaterialTheme.typography.bodySmall)
+                    Text("60 דק'", style = MaterialTheme.typography.bodySmall)
+                    Text("90 דק'", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        // 3. כרטיס אזור מגורים
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -714,7 +871,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. כרטיס התראות בנסיעה
+        // 4. כרטיס התראות בנסיעה (הפעלה + סוג התראה + בחירת צליל מובנה מהמכשיר)
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -724,7 +881,7 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = "התראות בנסיעה",
@@ -740,30 +897,87 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.ui_f8e200),
+                            text = "התראה לפני תחנת ירידה",
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = stringResource(R.string.ui_7c3a2d),
+                            text = "מתריע בקרבת תחנת היעד (במכשירים הכוללים רכיב מיקום GPS פעיל)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    Switch(
-                        checked = alightVibration,
+                    StandardSwitch(
+                        checked = alightAlertEnabled,
                         onCheckedChange = {
-                            alightVibration = it
+                            alightAlertEnabled = it
                             settings.alightVibrationEnabled = it
                             onSettingsChanged()
                         }
                     )
                 }
+
+                AnimatedVisibility(visible = alightAlertEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                        Text(
+                            text = "סוג ההתראה:",
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp
+                        )
+
+                        CompactSegmentedBar(
+                            items = AlightAlertType.entries.map { it to it.title },
+                            selected = alightAlertType,
+                            onSelect = { chosenType ->
+                                alightAlertType = chosenType
+                                settings.alightAlertType = chosenType
+                                onSettingsChanged()
+                            }
+                        )
+
+                        AnimatedVisibility(visible = alightAlertType != AlightAlertType.VIBRATE) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "צליל התראה נבחר: $alightRingtoneTitle",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "בחר צליל התראה")
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                            val existingUri = alightRingtoneUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                                                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                                        }
+                                        ringtonePickerLauncher.launch(intent)
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("🔔 בחירת צליל התראה מהמכשיר", fontSize = 12.5.sp)
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "הערה: ההעדפות נשמרות כאן. הפעלת המעקב והתראה בזמן נסיעה תתווסף בשלב הפיתוח הבא.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
             }
         }
 
-        // 4. כרטיס עיצוב ומראה
+        // 5. כרטיס עיצוב ומראה
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -788,35 +1002,19 @@ fun SettingsScreen(
                     fontSize = 13.sp
                 )
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
+                CompactSegmentedBar(
+                    items = listOf(
                         AppThemeMode.SYSTEM to stringResource(R.string.ui_01db4c),
                         AppThemeMode.LIGHT to stringResource(R.string.ui_6f05e2),
                         AppThemeMode.DARK to stringResource(R.string.ui_923ee5)
-                    ).forEach { (mode, label) ->
-                        FilterChip(
-                            selected = themeMode == mode,
-                            onClick = {
-                                themeMode = mode
-                                settings.themeMode = mode
-                                onSettingsChanged()
-                            },
-                            label = {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
+                    ),
+                    selected = themeMode,
+                    onSelect = { mode ->
+                        themeMode = mode
+                        settings.themeMode = mode
+                        onSettingsChanged()
                     }
-                }
+                )
 
                 Text(
                     text = stringResource(R.string.ui_999ae2),
@@ -855,7 +1053,8 @@ fun SettingsScreen(
                             Text(
                                 text = theme.title,
                                 fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -863,9 +1062,9 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-                // הפרדת צבע הדגשות וכיתובים משני מצבע הממשק הראשי
+                // צבע רקע כללי של האפליקציה (מחוץ לכרטיסיות)
                 Text(
-                    text = "צבע הדגשות וכיתובים (משני)",
+                    text = "צבע רקע של האפליקציה (מחוץ לחלוניות):",
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
@@ -875,26 +1074,31 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    AppAccentColor.entries.forEach { accent ->
-                        val swatch = accent.color ?: colorTheme.secondary
+                    AppBackgroundColor.entries.forEach { bg ->
+                        val swatchColor = if (isDarkNow) {
+                            bg.darkColor ?: colorTheme.backgroundDark
+                        } else {
+                            bg.lightColor ?: colorTheme.backgroundLight
+                        }
                         FilterChip(
-                            selected = accentColor == accent,
+                            selected = backgroundColor == bg,
                             onClick = {
-                                accentColor = accent
-                                settings.accentColor = accent
+                                backgroundColor = bg
+                                settings.backgroundColor = bg
                                 onSettingsChanged()
                             },
                             leadingIcon = {
                                 Box(
                                     modifier = Modifier
-                                        .size(12.dp)
+                                        .size(14.dp)
                                         .clip(CircleShape)
-                                        .background(swatch)
+                                        .background(swatchColor)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                                 )
                             },
                             label = {
                                 Text(
-                                    text = accent.title,
+                                    text = bg.title,
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
                                     softWrap = false
@@ -949,31 +1153,15 @@ fun SettingsScreen(
                     fontSize = 13.sp
                 )
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AppDensityMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = densityMode == mode,
-                            onClick = {
-                                densityMode = mode
-                                settings.densityMode = mode
-                                onSettingsChanged()
-                            },
-                            label = {
-                                Text(
-                                    text = mode.title,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
+                CompactSegmentedBar(
+                    items = AppDensityMode.entries.map { it to it.title },
+                    selected = densityMode,
+                    onSelect = { mode ->
+                        densityMode = mode
+                        settings.densityMode = mode
+                        onSettingsChanged()
                     }
-                }
+                )
 
                 // ניגודיות גבוהה לקריאה בשמש
                 Row(
@@ -994,7 +1182,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    Switch(
+                    StandardSwitch(
                         checked = highContrastMode,
                         onCheckedChange = {
                             highContrastMode = it
@@ -1006,7 +1194,7 @@ fun SettingsScreen(
             }
         }
 
-        // 5. כרטיס אודות ורישיונות
+        // 6. כרטיס אודות ורישיונות
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
