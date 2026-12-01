@@ -2,6 +2,7 @@ package il.co.israeltransit.offline.maps
 
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
 import android.provider.OpenableColumns
 import il.co.israeltransit.offline.database.TransitStorage
 import java.io.BufferedInputStream
@@ -36,6 +37,7 @@ class OfflineMapStorage(context: Context) {
 
         private const val MINIMUM_HEADER_SIZE = 127L
         private const val BUFFER_SIZE = 64 * 1024
+        private val importLock = Any()
     }
 
     data class ImportResult(
@@ -227,11 +229,22 @@ class OfflineMapStorage(context: Context) {
         return -1L
     }
 
-    @Synchronized
+    private fun checkAvailableSpace(directory: File, requiredBytes: Long) {
+        val available = try {
+            StatFs(directory.absolutePath).availableBytes
+        } catch (_: Exception) {
+            return
+        }
+        if (available < requiredBytes) {
+            val needMb = (requiredBytes / (1024L * 1024L)).coerceAtLeast(1L)
+            error("אין מספיק מקום פנוי באחסון (נדרשים לפחות כ-$needMb MB פנויים)")
+        }
+    }
+
     fun importArchive(
         uri: Uri,
         onProgress: ((Int, String) -> Unit)? = null
-    ): ImportResult {
+    ): ImportResult = synchronized(importLock) {
         if (transitStorage.hasUnavailableSelectedLocation()) {
             return failure(
                 "מיקום האחסון שנבחר אינו זמין. חבר מחדש את כרטיס הזיכרון."
@@ -251,8 +264,13 @@ class OfflineMapStorage(context: Context) {
             }
 
             downloadTemp.delete()
+            deleteRecursively(File(directory, PACK_STAGING_DIR))
+            deleteRecursively(File(directory, TEMP_FILE_NAME))
 
             val totalBytes = resolveUriSize(uri)
+            val minNeeded = if (totalBytes > 0L) totalBytes + 20L * 1024L * 1024L else 80L * 1024L * 1024L
+            checkAvailableSpace(directory, minNeeded)
+
             onProgress?.invoke(0, "קורא את חבילת המפה...")
 
             val input = appContext.contentResolver.openInputStream(uri)
@@ -268,6 +286,8 @@ class OfflineMapStorage(context: Context) {
             importFromStream(directory, countingInput, onProgress)
         } catch (exception: Exception) {
             downloadTemp.delete()
+            deleteRecursively(File(directory, PACK_STAGING_DIR))
+            deleteRecursively(File(directory, TEMP_FILE_NAME))
             failure(
                 "ייבוא המפה נכשל: " +
                     (exception.message ?: "שגיאה לא ידועה")
@@ -275,11 +295,10 @@ class OfflineMapStorage(context: Context) {
         }
     }
 
-    @Synchronized
     fun importArchiveFromUrl(
         urlString: String,
         onProgress: ((Int, String) -> Unit)? = null
-    ): ImportResult {
+    ): ImportResult = synchronized(importLock) {
         if (transitStorage.hasUnavailableSelectedLocation()) {
             return failure(
                 "מיקום האחסון שנבחר אינו זמין. חבר מחדש את כרטיס הזיכרון."
@@ -297,6 +316,9 @@ class OfflineMapStorage(context: Context) {
             if (!directory.isDirectory || !directory.canWrite()) {
                 error("אין הרשאת כתיבה למיקום האחסון שנבחר")
             }
+
+            deleteRecursively(File(directory, PACK_STAGING_DIR))
+            deleteRecursively(File(directory, TEMP_FILE_NAME))
 
             onProgress?.invoke(0, "מתחבר ל־GitHub להורדת חבילת המפה...")
 
@@ -330,6 +352,9 @@ class OfflineMapStorage(context: Context) {
 
             val conn = activeConnection!!
             val totalBytes = conn.contentLengthLong
+            val minNeeded = if (totalBytes > 0L) totalBytes + 20L * 1024L * 1024L else 80L * 1024L * 1024L
+            checkAvailableSpace(directory, minNeeded)
+
             val countingInput = ProgressCountingInputStream(
                 input = conn.inputStream,
                 totalBytes = totalBytes,
@@ -339,8 +364,12 @@ class OfflineMapStorage(context: Context) {
 
             importFromStream(directory, countingInput, onProgress)
         } catch (_: SecurityException) {
+            deleteRecursively(File(directory, PACK_STAGING_DIR))
+            deleteRecursively(File(directory, TEMP_FILE_NAME))
             failure("אין הרשאת גישה לרשת במכשיר זה. ניתן לייבא חבילת מפה ידנית מהאחסון.")
         } catch (exception: Exception) {
+            deleteRecursively(File(directory, PACK_STAGING_DIR))
+            deleteRecursively(File(directory, TEMP_FILE_NAME))
             failure(
                 "ייבוא חבילת המפה מהרשת נכשל: " +
                     (exception.message ?: "בדוק את החיבור לאינטרנט")
@@ -467,6 +496,9 @@ class OfflineMapStorage(context: Context) {
             var mapBackedUp = false
             var addrBackedUp = false
             var ghBackedUp = false
+            var mapInstalled = false
+            var addrInstalled = false
+            var ghInstalled = false
 
             try {
                 if (mapTarget.exists()) {
@@ -483,15 +515,18 @@ class OfflineMapStorage(context: Context) {
                 }
 
                 check(stagedMap.renameTo(mapTarget)) { "לא ניתן להתקין את המפה החדשה" }
+                mapInstalled = true
                 validateArchive(mapTarget)
 
                 if (hasAddresses) {
                     check(stagedAddresses.renameTo(addrTarget)) { "לא ניתן להתקין את אינדקס הכתובות" }
+                    addrInstalled = true
                     validateSqliteHeader(addrTarget)
                 }
 
                 if (hasGh) {
                     check(stagedGh.renameTo(ghTarget)) { "לא ניתן להתקין את נתוני מנוע ההליכה" }
+                    ghInstalled = true
                 }
 
                 deleteRecursively(mapBackup)
@@ -510,17 +545,19 @@ class OfflineMapStorage(context: Context) {
                 }
                 return ImportResult(true, message)
             } catch (installException: Exception) {
-                if (mapTarget.exists()) deleteRecursively(mapTarget)
-                if (mapBackedUp && mapBackup.exists()) mapBackup.renameTo(mapTarget)
-
-                if (hasAddresses) {
-                    if (addrTarget.exists()) deleteRecursively(addrTarget)
-                    if (addrBackedUp && addrBackup.exists()) addrBackup.renameTo(addrTarget)
+                if (mapInstalled && mapTarget.exists()) deleteRecursively(mapTarget)
+                if (mapBackedUp && !mapTarget.exists() && mapBackup.exists()) {
+                    mapBackup.renameTo(mapTarget)
                 }
 
-                if (hasGh) {
-                    if (ghTarget.exists()) deleteRecursively(ghTarget)
-                    if (ghBackedUp && ghBackup.exists()) ghBackup.renameTo(ghTarget)
+                if (addrInstalled && addrTarget.exists()) deleteRecursively(addrTarget)
+                if (addrBackedUp && !addrTarget.exists() && addrBackup.exists()) {
+                    addrBackup.renameTo(addrTarget)
+                }
+
+                if (ghInstalled && ghTarget.exists()) deleteRecursively(ghTarget)
+                if (ghBackedUp && !ghTarget.exists() && ghBackup.exists()) {
+                    ghBackup.renameTo(ghTarget)
                 }
 
                 throw installException
@@ -540,6 +577,9 @@ class OfflineMapStorage(context: Context) {
         val backup = File(directory, BACKUP_FILE_NAME)
 
         deleteRecursively(temporary)
+
+        var backedUp = false
+        var installed = false
 
         return try {
             BufferedOutputStream(FileOutputStream(temporary), BUFFER_SIZE).use { out ->
@@ -561,6 +601,7 @@ class OfflineMapStorage(context: Context) {
                 check(target.renameTo(backup)) {
                     "לא ניתן לשמור זמנית את המפה הקיימת"
                 }
+                backedUp = true
             }
 
             onProgress?.invoke(96, "מתקין את המפה... (96%)")
@@ -568,6 +609,7 @@ class OfflineMapStorage(context: Context) {
                 check(temporary.renameTo(target)) {
                     "לא ניתן להתקין את המפה החדשה"
                 }
+                installed = true
 
                 validateArchive(target)
 
@@ -580,9 +622,11 @@ class OfflineMapStorage(context: Context) {
                     )
                 }
             } catch (exception: Exception) {
-                target.delete()
+                if (installed && target.exists()) {
+                    target.delete()
+                }
 
-                if (backup.exists()) {
+                if (backedUp && !target.exists() && backup.exists()) {
                     backup.renameTo(target)
                 }
 
@@ -598,7 +642,7 @@ class OfflineMapStorage(context: Context) {
         } catch (exception: Exception) {
             temporary.delete()
 
-            if (!target.exists() && backup.exists()) {
+            if (backedUp && !target.exists() && backup.exists()) {
                 backup.renameTo(target)
             }
 
