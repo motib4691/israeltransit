@@ -3,13 +3,14 @@ package il.co.israeltransit.offline.database
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import android.os.StatFs
 import android.provider.OpenableColumns
 import java.io.*
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.DayOfWeek
-import java.time.LocalDate
 import java.util.zip.GZIPInputStream
+import java.time.LocalDate
 
 class TransitDatabase(context: Context) {
     private val appContext = context.applicationContext
@@ -36,6 +37,7 @@ class TransitDatabase(context: Context) {
         private const val MINIMUM_DATABASE_SIZE = 100L
         private const val BUFFER_SIZE = 64 * 1024
         const val SUPPORTED_FORMAT_VERSION = 6
+        private val importLock = Any()
     }
 
     init {
@@ -148,11 +150,10 @@ class TransitDatabase(context: Context) {
         }
     }
 
-    @Synchronized
     fun importDatabase(
         uri: Uri,
         onProgress: ((Int, String) -> Unit)? = null
-    ): ImportResult {
+    ): ImportResult = synchronized(importLock) {
         return try {
             databaseDirectory.mkdirs()
             temporaryFile.delete()
@@ -170,7 +171,7 @@ class TransitDatabase(context: Context) {
                 onProgress = onProgress
             )
 
-            importFromStream(countingInput, onProgress)
+            importFromStream(countingInput, totalBytes, onProgress)
         } catch (e: Exception) {
             temporaryFile.delete()
             if (!databaseFile.exists() && backupFile.exists()) {
@@ -180,11 +181,10 @@ class TransitDatabase(context: Context) {
         }
     }
 
-    @Synchronized
     fun importDatabaseFromUrl(
         urlString: String,
         onProgress: ((Int, String) -> Unit)? = null
-    ): ImportResult {
+    ): ImportResult = synchronized(importLock) {
         var activeConnection: HttpURLConnection? = null
         return try {
             databaseDirectory.mkdirs()
@@ -229,7 +229,7 @@ class TransitDatabase(context: Context) {
                 onProgress = onProgress
             )
 
-            importFromStream(countingInput, onProgress)
+            importFromStream(countingInput, totalBytes, onProgress)
         } catch (_: SecurityException) {
             temporaryFile.delete()
             if (!databaseFile.exists() && backupFile.exists()) {
@@ -251,8 +251,21 @@ class TransitDatabase(context: Context) {
         }
     }
 
+    private fun checkAvailableSpace(requiredBytes: Long) {
+        val available = try {
+            StatFs(databaseDirectory.absolutePath).availableBytes
+        } catch (_: Exception) {
+            return
+        }
+        if (available < requiredBytes) {
+            val needMb = (requiredBytes / (1024L * 1024L)).coerceAtLeast(1L)
+            error("אין מספיק מקום פנוי באחסון (נדרשים לפחות כ-$needMb MB פנויים)")
+        }
+    }
+
     private fun importFromStream(
         rawInput: InputStream,
+        expectedBytes: Long,
         onProgress: ((Int, String) -> Unit)?
     ): ImportResult {
         BufferedInputStream(rawInput, BUFFER_SIZE).use { bufferedInput ->
@@ -262,6 +275,14 @@ class TransitDatabase(context: Context) {
                 if (count > 0) pushback.unread(signature, 0, count)
 
                 val isGzip = count == 2 && signature[0] == 0x1f.toByte() && signature[1] == 0x8b.toByte()
+                val minRequiredBytes = if (expectedBytes > 0L) {
+                    if (isGzip) expectedBytes * 3L + 5L * 1024L * 1024L
+                    else expectedBytes + 5L * 1024L * 1024L
+                } else {
+                    50L * 1024L * 1024L
+                }
+                checkAvailableSpace(minRequiredBytes)
+
                 val streamToRead = if (isGzip) {
                     BufferedInputStream(GZIPInputStream(pushback, BUFFER_SIZE), BUFFER_SIZE)
                 } else {
@@ -280,12 +301,16 @@ class TransitDatabase(context: Context) {
 
         onProgress?.invoke(96, "מתקין את המאגר... (96%)")
         backupFile.delete()
+        var backedUp = false
         if (databaseFile.exists()) {
-            databaseFile.renameTo(backupFile)
+            check(databaseFile.renameTo(backupFile)) {
+                "לא ניתן לגבות זמנית את המאגר הקיים"
+            }
+            backedUp = true
         }
 
         if (!temporaryFile.renameTo(databaseFile)) {
-            if (backupFile.exists()) backupFile.renameTo(databaseFile)
+            if (backedUp && backupFile.exists()) backupFile.renameTo(databaseFile)
             error("לא ניתן להתקין את המאגר החדש")
         }
 
@@ -306,8 +331,12 @@ class TransitDatabase(context: Context) {
             }
 
             val formatVersion = TransitV6Codec.readFormatVersion(database)
-            require(formatVersion >= SUPPORTED_FORMAT_VERSION) {
-                "גרסת מאגר הנתונים אינה נתמכת (נדרשת גרסה $SUPPORTED_FORMAT_VERSION). יש להוריד קובץ נתונים מעודכן."
+            require(formatVersion == SUPPORTED_FORMAT_VERSION) {
+                if (formatVersion > SUPPORTED_FORMAT_VERSION) {
+                    "קובץ הנתונים הוא מגרסה חדשה יותר (גרסה $formatVersion) ואינו נתמך בגרסה זו. יש לעדכן את האפליקציה."
+                } else {
+                    "גרסת מאגר הנתונים אינה נתמכת (נדרשת גרסה $SUPPORTED_FORMAT_VERSION). יש להוריד קובץ נתונים מעודכן."
+                }
             }
 
             for (table in TransitV6Codec.REQUIRED_TABLES) {
