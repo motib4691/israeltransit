@@ -1,6 +1,7 @@
 package il.co.israeltransit.offline
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -8,14 +9,21 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -28,7 +36,9 @@ import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitStorage
 import il.co.israeltransit.offline.database.TransitStorageMigration
 import il.co.israeltransit.offline.maps.OfflineMapStorage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
@@ -41,6 +51,234 @@ private const val TRANSIT_DATA_URL =
 
 private const val OFFLINE_MAP_URL =
     "https://github.com/motib4691/israel-offline-transit/releases/download/offline-map/israel-map-pack.zip"
+
+private object UpdateDataCoordinator {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    var busy by mutableStateOf(false)
+        private set
+    var progressPercent by mutableIntStateOf(-1)
+        private set
+    var statusMessage by mutableStateOf("בחר פעולה לייבוא או עדכון הנתונים.")
+        private set
+    var refreshVersion by mutableIntStateOf(0)
+        private set
+
+    private fun postProgress(pct: Int, msg: String) {
+        mainHandler.post {
+            progressPercent = pct
+            statusMessage = msg
+        }
+    }
+
+    fun startIncomingImport(
+        appContext: Context,
+        uri: Uri,
+        displayName: String?
+    ) {
+        if (busy) {
+            Toast.makeText(
+                appContext,
+                "כבר מתבצע ייבוא נתונים ברקע. יש להמתין לסיומו.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        busy = true
+        progressPercent = 0
+        statusMessage = "בודק את הקובץ שנפתח (${displayName ?: "קובץ חיצוני"})..."
+
+        val database = TransitDatabase(appContext)
+        val mapStorage = OfflineMapStorage(appContext)
+
+        scope.launch {
+            val resultMsg = try {
+                when {
+                    database.isCompatibleTransitUri(uri, displayName) -> {
+                        database.importDatabase(uri) { pct, msg -> postProgress(pct, msg) }.message
+                    }
+                    mapStorage.isCompatibleMapUri(uri, displayName) -> {
+                        mapStorage.importArchive(uri) { pct, msg -> postProgress(pct, msg) }.message
+                    }
+                    else -> {
+                        "הקובץ שנבחר (${displayName ?: "לא מזוהה"}) אינו תואם למאגר התחבורה או לחבילת המפה של האפליקציה."
+                    }
+                }
+            } catch (e: Exception) {
+                "הייבוא נכשל: ${e.message ?: "שגיאה לא ידועה"}"
+            }
+
+            withContext(Dispatchers.Main) {
+                busy = false
+                progressPercent = -1
+                statusMessage = resultMsg
+                refreshVersion++
+            }
+        }
+    }
+
+    fun startTransitFileImport(appContext: Context, uri: Uri) {
+        if (busy) return
+        busy = true
+        progressPercent = 0
+        statusMessage = "מתבצע ייבוא של מאגר התחבורה..."
+
+        val database = TransitDatabase(appContext)
+        scope.launch {
+            val result = database.importDatabase(uri) { pct, msg -> postProgress(pct, msg) }
+            withContext(Dispatchers.Main) {
+                busy = false
+                progressPercent = -1
+                statusMessage = result.message
+                refreshVersion++
+            }
+        }
+    }
+
+    fun startMapFileImport(appContext: Context, uri: Uri) {
+        if (busy) return
+        busy = true
+        progressPercent = 0
+        statusMessage = "מתבצעים פריסה ואימות של חבילת המפה הלא-מקוונת..."
+
+        val mapStorage = OfflineMapStorage(appContext)
+        scope.launch {
+            val result = mapStorage.importArchive(uri) { pct, msg -> postProgress(pct, msg) }
+            withContext(Dispatchers.Main) {
+                busy = false
+                progressPercent = -1
+                statusMessage = result.message
+                refreshVersion++
+            }
+        }
+    }
+
+    fun startOnlineImport(
+        appContext: Context,
+        doTransit: Boolean,
+        doMap: Boolean
+    ) {
+        if (busy || (!doTransit && !doMap)) return
+        busy = true
+        progressPercent = 0
+        statusMessage = if (doTransit) {
+            "מתחיל ייבוא מקוון של מאגר התחבורה..."
+        } else {
+            "מתחיל ייבוא מקוון של חבילת המפה..."
+        }
+
+        val database = TransitDatabase(appContext)
+        val mapStorage = OfflineMapStorage(appContext)
+
+        scope.launch {
+            val messages = mutableListOf<String>()
+            if (doTransit) {
+                postProgress(0, "מתחיל ייבוא מקוון של מאגר התחבורה...")
+                val res = database.importDatabaseFromUrl(TRANSIT_DATA_URL) { pct, msg ->
+                    postProgress(pct, msg)
+                }
+                messages.add(res.message)
+                withContext(Dispatchers.Main) { refreshVersion++ }
+            }
+
+            if (doMap) {
+                postProgress(0, "מתחיל ייבוא מקוון של חבילת המפה...")
+                val res = mapStorage.importArchiveFromUrl(OFFLINE_MAP_URL) { pct, msg ->
+                    postProgress(pct, msg)
+                }
+                messages.add(res.message)
+                withContext(Dispatchers.Main) { refreshVersion++ }
+            }
+
+            withContext(Dispatchers.Main) {
+                busy = false
+                progressPercent = -1
+                statusMessage = messages.joinToString("\n")
+            }
+        }
+    }
+
+    fun startStorageSelectionOrMigration(
+        appContext: Context,
+        locationId: String,
+        locationLabel: String,
+        needsMigration: Boolean
+    ) {
+        if (busy) return
+        val storage = TransitStorage(appContext)
+        if (!needsMigration) {
+            val success = storage.selectLocation(locationId)
+            statusMessage = if (success) {
+                "מיקום האחסון הוגדר ל: $locationLabel. הקבצים שייובאו יישמרו כאן."
+            } else {
+                "לא ניתן היה להגדיר את מיקום האחסון שנבחר."
+            }
+            refreshVersion++
+            return
+        }
+
+        busy = true
+        progressPercent = 0
+        statusMessage = "מתחיל העברת קבצים אל $locationLabel..."
+        val migration = TransitStorageMigration(appContext)
+
+        scope.launch {
+            val result = migration.moveTo(locationId) { pct, msg -> postProgress(pct, msg) }
+            withContext(Dispatchers.Main) {
+                busy = false
+                progressPercent = -1
+                statusMessage = result.message
+                refreshVersion++
+            }
+        }
+    }
+
+    fun setStatusNotice(message: String) {
+        if (!busy) {
+            statusMessage = message
+        }
+    }
+}
+
+@Composable
+private fun HomeIconGraphic(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val strokeWidth = (w * 0.10f).coerceAtLeast(2f)
+
+        val roofPath = Path().apply {
+            moveTo(w * 0.12f, h * 0.48f)
+            lineTo(w * 0.50f, h * 0.14f)
+            lineTo(w * 0.88f, h * 0.48f)
+        }
+        drawPath(
+            path = roofPath,
+            color = tint,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        val bodyPath = Path().apply {
+            moveTo(w * 0.24f, h * 0.44f)
+            lineTo(w * 0.24f, h * 0.86f)
+            lineTo(w * 0.43f, h * 0.86f)
+            lineTo(w * 0.43f, h * 0.60f)
+            lineTo(w * 0.57f, h * 0.60f)
+            lineTo(w * 0.57f, h * 0.86f)
+            lineTo(w * 0.76f, h * 0.86f)
+            lineTo(w * 0.76f, h * 0.44f)
+        }
+        drawPath(
+            path = bodyPath,
+            color = tint,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
 
 private fun formatDiskSize(bytes: Long): String {
     if (bytes <= 0L) return "0 MB"
@@ -94,18 +332,16 @@ fun UpdateDataScreen(
     onClearIncomingImport: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val clipboardManager = LocalClipboardManager.current
-    val database = remember(context) { TransitDatabase(context) }
-    val mapStorage = remember(context) { OfflineMapStorage(context) }
-    val storage = remember(context) { TransitStorage(context) }
-    val migration = remember(context) { TransitStorageMigration(context) }
-    val scope = rememberCoroutineScope()
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val database = remember(appContext) { TransitDatabase(appContext) }
+    val mapStorage = remember(appContext) { OfflineMapStorage(appContext) }
+    val storage = remember(appContext) { TransitStorage(appContext) }
 
-    var busy by remember { mutableStateOf(false) }
-    var progressPercent by remember { mutableIntStateOf(-1) }
-    var statusMessage by remember { mutableStateOf("בחר פעולה לייבוא או עדכון הנתונים.") }
-    var refreshVersion by remember { mutableIntStateOf(0) }
+    val busy = UpdateDataCoordinator.busy
+    val progressPercent = UpdateDataCoordinator.progressPercent
+    val statusMessage = UpdateDataCoordinator.statusMessage
+    val refreshVersion = UpdateDataCoordinator.refreshVersion
 
     var showInfoDialog by remember { mutableStateOf(false) }
     var showOnlineImportDialog by remember { mutableStateOf(false) }
@@ -135,75 +371,23 @@ fun UpdateDataScreen(
         mapPackSizeBytes = loadedMapBytes
     }
 
-    fun postProgress(pct: Int, msg: String) {
-        mainHandler.post {
-            progressPercent = pct
-            statusMessage = msg
-        }
-    }
-
-    // טיפול אוטומטי בקובץ שנפתח מהסייר החיצוני ("פתח באמצעות")
+    // טיפול בטוח בקובץ שנפתח מהסייר החיצוני ("פתח באמצעות")
     LaunchedEffect(incomingImportUri) {
         val uri = incomingImportUri ?: return@LaunchedEffect
         val displayName = incomingImportName
         onClearIncomingImport()
-        if (busy) return@LaunchedEffect
-
-        busy = true
-        progressPercent = 0
-        statusMessage = "בודק את הקובץ שנפתח (${displayName ?: "קובץ חיצוני"})..."
-
-        val resultMsg = withContext(Dispatchers.IO) {
-            when {
-                database.isCompatibleTransitUri(uri, displayName) -> {
-                    database.importDatabase(uri) { pct, msg -> postProgress(pct, msg) }.message
-                }
-                mapStorage.isCompatibleMapUri(uri, displayName) -> {
-                    mapStorage.importArchive(uri) { pct, msg -> postProgress(pct, msg) }.message
-                }
-                else -> {
-                    "הקובץ שנבחר (${displayName ?: "לא מזוהה"}) אינו תואם למאגר התחבורה או לחבילת המפה של האפליקציה."
-                }
-            }
-        }
-
-        busy = false
-        progressPercent = -1
-        statusMessage = resultMsg
-        refreshVersion++
+        UpdateDataCoordinator.startIncomingImport(appContext, uri, displayName)
     }
 
     val transitFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
-            scope.launch {
-                busy = true
-                progressPercent = 0
-                statusMessage = "מתבצע ייבוא של מאגר התחבורה..."
-                val result = withContext(Dispatchers.IO) {
-                    database.importDatabase(uri) { pct, msg -> postProgress(pct, msg) }
-                }
-                busy = false
-                progressPercent = -1
-                statusMessage = result.message
-                refreshVersion++
-            }
+            UpdateDataCoordinator.startTransitFileImport(appContext, uri)
         }
     }
 
     val mapFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
-            scope.launch {
-                busy = true
-                progressPercent = 0
-                statusMessage = "מתבצעים פריסה ואימות של חבילת המפה הלא-מקוונת..."
-                val result = withContext(Dispatchers.IO) {
-                    mapStorage.importArchive(uri) { pct, msg -> postProgress(pct, msg) }
-                }
-                busy = false
-                progressPercent = -1
-                statusMessage = result.message
-                refreshVersion++
-            }
+            UpdateDataCoordinator.startMapFileImport(appContext, uri)
         }
     }
 
@@ -211,13 +395,17 @@ fun UpdateDataScreen(
         try {
             pickerLaunch()
         } catch (_: ActivityNotFoundException) {
-            statusMessage = "במכשיר זה חסום סייר הקבצים המובנה של אנדרואיד. ניתן לפתוח את קובץ הנתונים דרך סייר הקבצים הרגיל באמצעות האפשרות 'פתח באמצעות' ולבחור באפליקציה זו, או להשתמש בייבוא המקוון."
+            UpdateDataCoordinator.setStatusNotice(
+                "במכשיר זה חסום סייר הקבצים המובנה של אנדרואיד. ניתן לפתוח את קובץ הנתונים דרך סייר הקבצים הרגיל באמצעות האפשרות 'פתח באמצעות' ולבחור באפליקציה זו, או להשתמש בייבוא המקוון."
+            )
         } catch (e: Exception) {
-            statusMessage = "לא ניתן לפתוח את בורר הקבצים: ${e.message ?: "שגיאה לא ידועה"}"
+            UpdateDataCoordinator.setStatusNotice(
+                "לא ניתן לפתוח את בורר הקבצים: ${e.message ?: "שגיאה לא ידועה"}"
+            )
         }
     }
 
-    // דיאלוג הסברים וקישורים להורדה ידנית (הועבר ממסך ההגדרות)
+    // דיאלוג הסברים וקישורים להורדה ידנית
     if (showInfoDialog) {
         AlertDialog(
             onDismissRequest = { showInfoDialog = false },
@@ -341,6 +529,19 @@ fun UpdateDataScreen(
                             }
                         }
                     }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "הוראות למכשירים ללא חיבור אינטרנט: העתיקו את הקישורים מכאן והדביקו בדפדפן במחשב המחובר לאינטרנט. לאחר ההורדה, העבירו את הקבצים למכשיר ויבאו אותם לתוך האפליקציה. בסיום הייבוא ניתן למחוק את הקבצים שהורדתם כדי לפנות מקום בזיכרון. הקישורים מורידים תמיד את קבצי הנתונים המעודכנים ביותר.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -407,38 +608,7 @@ fun UpdateDataScreen(
                         val doTransit = onlineSelectTransit
                         val doMap = onlineSelectMap
                         showOnlineImportDialog = false
-                        scope.launch {
-                            busy = true
-                            progressPercent = 0
-                            val messages = mutableListOf<String>()
-
-                            if (doTransit) {
-                                statusMessage = "מתחיל ייבוא מקוון של מאגר התחבורה..."
-                                val res = withContext(Dispatchers.IO) {
-                                    database.importDatabaseFromUrl(TRANSIT_DATA_URL) { pct, msg ->
-                                        postProgress(pct, msg)
-                                    }
-                                }
-                                messages.add(res.message)
-                                refreshVersion++
-                            }
-
-                            if (doMap) {
-                                progressPercent = 0
-                                statusMessage = "מתחיל ייבוא מקוון של חבילת המפה..."
-                                val res = withContext(Dispatchers.IO) {
-                                    mapStorage.importArchiveFromUrl(OFFLINE_MAP_URL) { pct, msg ->
-                                        postProgress(pct, msg)
-                                    }
-                                }
-                                messages.add(res.message)
-                                refreshVersion++
-                            }
-
-                            busy = false
-                            progressPercent = -1
-                            statusMessage = messages.joinToString("\n")
-                        }
+                        UpdateDataCoordinator.startOnlineImport(appContext, doTransit, doMap)
                     }
                 ) {
                     Text("התחל ייבוא")
@@ -468,49 +638,33 @@ fun UpdateDataScreen(
                 text = stringResource(R.string.ui_78ffc2),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
             )
-            OutlinedButton(
+            OutlinedIconButton(
                 onClick = onBack,
-                shape = RoundedCornerShape(20.dp)
+                modifier = Modifier.size(42.dp),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                Text(stringResource(R.string.ui_55a91f))
+                HomeIconGraphic(tint = MaterialTheme.colorScheme.primary)
             }
         }
 
-        // שורת כפתורים מהירה: ייבוא מקוון מגיטהאב + מידע והוראות
-        Row(
+        // כפתור מידע וקישורים ברוחב מלא למעלה
+        OutlinedButton(
+            onClick = { showInfoDialog = true },
+            shape = RoundedCornerShape(20.dp),
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Button(
-                onClick = { showOnlineImportDialog = true },
-                enabled = !busy,
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.weight(1.35f),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = "🌐 ייבוא חד פעמי במצב מקוון",
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            OutlinedButton(
-                onClick = { showInfoDialog = true },
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.weight(0.75f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = "ℹ️ מידע וקישורים",
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = "ℹ️ מידע וקישורים",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         // כרטיס מאגר תחבורה GTFS + סטטיסטיקות קומפקטיות + משקל
@@ -522,27 +676,7 @@ fun UpdateDataScreen(
             elevation = CardDefaults.cardElevation(2.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(stringResource(R.string.ui_5d9aa0), fontWeight = FontWeight.Bold)
-                    if (databaseAvailable && dbStats != null) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                text = formatDiskSize(dbStats!!.sizeBytes),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
+                Text(stringResource(R.string.ui_5d9aa0), fontWeight = FontWeight.Bold)
 
                 if (databaseAvailable) {
                     Row(
@@ -550,9 +684,35 @@ fun UpdateDataScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(stringResource(R.string.ui_f2a626), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(stringResource(R.string.ui_a36186, dateFormatter.format(Date(lastUpdate))), style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = stringResource(R.string.ui_f2a626),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        if (dbStats != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = formatDiskSize(dbStats!!.sizeBytes),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
+
+                    Text(
+                        text = stringResource(R.string.ui_a36186, dateFormatter.format(Date(lastUpdate))),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     dbStats?.let { stats ->
                         Row(
@@ -600,30 +760,39 @@ fun UpdateDataScreen(
             elevation = CardDefaults.cardElevation(2.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(stringResource(R.string.ui_25d00a), fontWeight = FontWeight.Bold)
-                    if (mapPackSizeBytes > 0L) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                text = formatDiskSize(mapPackSizeBytes),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
+                Text(stringResource(R.string.ui_25d00a), fontWeight = FontWeight.Bold)
 
                 if (mapAvailable) {
-                    Text(stringResource(R.string.ui_581f3d), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ui_581f3d),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (mapPackSizeBytes > 0L) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = formatDiskSize(mapPackSizeBytes),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
                     if (addressesAvailable && walkingGraphAvailable) {
                         Text(
                             text = stringResource(R.string.ui_ee2191),
@@ -652,6 +821,23 @@ fun UpdateDataScreen(
             }
         }
 
+        // כפתור ייבוא חד פעמי במצב מקוון מתחת לשתי החלונות הראשונים
+        Button(
+            onClick = { showOnlineImportDialog = true },
+            enabled = !busy,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = "🌐 ייבוא חד פעמי במצב מקוון",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
         // כרטיס בחירת אחסון
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -671,26 +857,13 @@ fun UpdateDataScreen(
                             selected = selectedLocationId == loc.id,
                             onClick = {
                                 if (!busy && selectedLocationId != loc.id) {
-                                    scope.launch {
-                                        busy = true
-                                        progressPercent = 0
-                                        if (databaseAvailable || mapAvailable || addressesAvailable || walkingGraphAvailable) {
-                                            val result = withContext(Dispatchers.IO) {
-                                                migration.moveTo(loc.id) { pct, msg -> postProgress(pct, msg) }
-                                            }
-                                            statusMessage = result.message
-                                        } else {
-                                            val success = storage.selectLocation(loc.id)
-                                            statusMessage = if (success) {
-                                                "מיקום האחסון הוגדר ל: ${loc.label}. הקבצים שייובאו יישמרו כאן."
-                                            } else {
-                                                "לא ניתן היה להגדיר את מיקום האחסון שנבחר."
-                                            }
-                                        }
-                                        busy = false
-                                        progressPercent = -1
-                                        refreshVersion++
-                                    }
+                                    val needsMigration = databaseAvailable || mapAvailable || addressesAvailable || walkingGraphAvailable
+                                    UpdateDataCoordinator.startStorageSelectionOrMigration(
+                                        appContext = appContext,
+                                        locationId = loc.id,
+                                        locationLabel = loc.label,
+                                        needsMigration = needsMigration
+                                    )
                                 }
                             }
                         )
