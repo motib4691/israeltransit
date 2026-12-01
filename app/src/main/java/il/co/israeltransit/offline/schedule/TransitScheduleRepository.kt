@@ -7,10 +7,17 @@ import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 
 class TransitScheduleRepository(
     private val databaseProvider: TransitDatabase
 ) {
+
+    companion object {
+        private val ISRAEL_ZONE: ZoneId = ZoneId.of("Asia/Jerusalem")
+
+        fun nowIsrael(): LocalDateTime = LocalDateTime.now(ISRAEL_ZONE)
+    }
 
     data class Departure(
         val tripId: String,
@@ -68,6 +75,33 @@ class TransitScheduleRepository(
         val schedule: TransitV6Codec.DecodedSchedule
     )
 
+    private fun hasParentStationColumn(db: SQLiteDatabase): Boolean {
+        return try {
+            db.rawQuery("PRAGMA table_info(stops)", null).use { cursor ->
+                val nameCol = cursor.getColumnIndex("name")
+                if (nameCol >= 0) {
+                    while (cursor.moveToNext()) {
+                        if (cursor.getString(nameCol) == "parent_station") {
+                            return true
+                        }
+                    }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun safeDecodeSchedule(tripCount: Int, blob: ByteArray?): TransitV6Codec.DecodedSchedule? {
+        if (tripCount <= 0 || blob == null || blob.isEmpty()) return null
+        return try {
+            TransitV6Codec.decodeSchedule(tripCount, blob)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun loadProfilesMap(
         db: SQLiteDatabase,
         profileIds: Set<Int>
@@ -87,7 +121,10 @@ class TransitScheduleRepository(
                     val pId = cursor.getInt(0)
                     val stopCount = cursor.getInt(1)
                     val blob = cursor.getBlob(2) ?: continue
-                    result[pId] = TransitV6Codec.decodeProfile(stopCount, blob)
+                    try {
+                        result[pId] = TransitV6Codec.decodeProfile(stopCount, blob)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -121,24 +158,34 @@ class TransitScheduleRepository(
         return if (rawSeconds in 0 until 14400) rawSeconds + 86400 else rawSeconds
     }
 
-    fun currentServiceDate(now: LocalDateTime = LocalDateTime.now()): LocalDate {
+    fun currentServiceDate(now: LocalDateTime = nowIsrael()): LocalDate {
         return if (now.hour < 4) now.toLocalDate().minusDays(1) else now.toLocalDate()
     }
 
-    fun upcomingDepartures(
+    private fun queryUpcomingDeparturesInternal(
         stopId: String,
-        now: LocalDateTime = LocalDateTime.now(),
-        limit: Int = 30
+        routeIdFilter: String?,
+        now: LocalDateTime,
+        limit: Int
     ): List<Departure> {
-
         if (stopId.isBlank()) return emptyList()
 
         val db = databaseProvider.openReadOnly() ?: return emptyList()
         val results = mutableListOf<Departure>()
 
         try {
+            val hasParent = hasParentStationColumn(db)
+            val stopFilterSql = if (hasParent) "(s.stop_id = ? OR s.parent_station = ?)" else "s.stop_id = ?"
+            val routeFilterSql = if (!routeIdFilter.isNullOrBlank()) " AND r.route_id = ?" else ""
+
+            val queryArgs = buildList {
+                add(stopId)
+                if (hasParent) add(stopId)
+                if (!routeIdFilter.isNullOrBlank()) add(routeIdFilter)
+            }.toTypedArray()
+
             val hits = mutableListOf<StopPatternHit>()
-            val scheduleCache = HashMap<Int, TransitV6Codec.DecodedSchedule>()
+            val scheduleCache = HashMap<Int, TransitV6Codec.DecodedSchedule?>()
             val neededProfiles = HashSet<Int>()
 
             db.rawQuery(
@@ -160,21 +207,23 @@ class TransitScheduleRepository(
                 JOIN pattern_schedules ps ON ps.pattern_id = rp.pattern_id
                 JOIN routes r ON r.route_idx = rp.route_idx
                 LEFT JOIN agency a ON a.agency_id = r.agency_id
-                WHERE s.stop_id = ? OR s.parent_station = ?
+                WHERE $stopFilterSql$routeFilterSql
                 """.trimIndent(),
-                arrayOf(stopId, stopId)
+                queryArgs
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val patternId = cursor.getInt(0)
                     val tripCount = cursor.getInt(8)
                     val schedule = scheduleCache.getOrPut(patternId) {
-                        val blob = cursor.getBlob(9) ?: ByteArray(0)
-                        val decoded = TransitV6Codec.decodeSchedule(tripCount, blob)
-                        for (pId in decoded.profileIds) {
-                            neededProfiles.add(pId)
+                        val decoded = safeDecodeSchedule(tripCount, cursor.getBlob(9))
+                        if (decoded != null) {
+                            for (pId in decoded.profileIds) {
+                                neededProfiles.add(pId)
+                            }
                         }
                         decoded
-                    }
+                    } ?: continue
+
                     hits.add(
                         StopPatternHit(
                             patternId = patternId,
@@ -207,7 +256,6 @@ class TransitScheduleRepository(
                 Triple(tomorrow, 0, 14399)
             )
 
-            val neededHeadsigns = HashSet<Int>()
             data class PendingDep(
                 val hit: StopPatternHit,
                 val tripIndex: Int,
@@ -230,7 +278,8 @@ class TransitScheduleRepository(
 
                 for (hit in hits) {
                     val sched = hit.schedule
-                    for (tripIdx in 0 until hit.tripCount) {
+                    val safeTripCount = minOf(hit.tripCount, sched.startSecs.size)
+                    for (tripIdx in 0 until safeTripCount) {
                         if (sched.serviceIndices[tripIdx] !in activeServices) continue
                         val profile = profiles[sched.profileIds[tripIdx]] ?: continue
                         if (hit.stopSeqZeroBased >= profile.depOffsets.size) continue
@@ -244,7 +293,6 @@ class TransitScheduleRepository(
 
                         val arrSec = startSec + profile.arrOffsets[hit.stopSeqZeroBased]
                         val hIdx = sched.headsignIndices[tripIdx]
-                        neededHeadsigns.add(hIdx)
 
                         pending.add(
                             PendingDep(
@@ -295,9 +343,37 @@ class TransitScheduleRepository(
         return results
     }
 
+    fun upcomingDepartures(
+        stopId: String,
+        now: LocalDateTime = nowIsrael(),
+        limit: Int = 30
+    ): List<Departure> {
+        return queryUpcomingDeparturesInternal(
+            stopId = stopId,
+            routeIdFilter = null,
+            now = now,
+            limit = limit
+        )
+    }
+
+    fun upcomingDeparturesForRoute(
+        stopId: String,
+        routeId: String,
+        now: LocalDateTime = nowIsrael(),
+        limit: Int = 5
+    ): List<Departure> {
+        if (stopId.isBlank() || routeId.isBlank()) return emptyList()
+        return queryUpcomingDeparturesInternal(
+            stopId = stopId,
+            routeIdFilter = routeId,
+            now = now,
+            limit = limit
+        )
+    }
+
     fun nextDeparture(
         stopId: String,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = nowIsrael()
     ): Departure? {
         return upcomingDepartures(
             stopId = stopId,
@@ -308,7 +384,7 @@ class TransitScheduleRepository(
 
     fun getLineStatusesForStop(
         stopId: String,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = nowIsrael()
     ): Map<String, LineStopStatus> {
         if (stopId.isBlank()) return emptyMap()
         val db = databaseProvider.openReadOnly() ?: return emptyMap()
@@ -317,8 +393,12 @@ class TransitScheduleRepository(
         val timesByRoute = mutableMapOf<String, MutableList<LocalDateTime>>()
 
         try {
+            val hasParent = hasParentStationColumn(db)
+            val stopFilterSql = if (hasParent) "(s.stop_id = ? OR s.parent_station = ?)" else "s.stop_id = ?"
+            val stopArgs = if (hasParent) arrayOf(stopId, stopId) else arrayOf(stopId)
+
             val hits = mutableListOf<StopPatternHit>()
-            val scheduleCache = HashMap<Int, TransitV6Codec.DecodedSchedule>()
+            val scheduleCache = HashMap<Int, TransitV6Codec.DecodedSchedule?>()
             val neededProfiles = HashSet<Int>()
 
             db.rawQuery(
@@ -334,21 +414,23 @@ class TransitScheduleRepository(
                 JOIN route_patterns rp ON rp.pattern_id = rps.pattern_id
                 JOIN pattern_schedules ps ON ps.pattern_id = rp.pattern_id
                 JOIN routes r ON r.route_idx = rp.route_idx
-                WHERE s.stop_id = ? OR s.parent_station = ?
+                WHERE $stopFilterSql
                 """.trimIndent(),
-                arrayOf(stopId, stopId)
+                stopArgs
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val patternId = cursor.getInt(0)
                     val tripCount = cursor.getInt(3)
                     val schedule = scheduleCache.getOrPut(patternId) {
-                        val blob = cursor.getBlob(4) ?: ByteArray(0)
-                        val decoded = TransitV6Codec.decodeSchedule(tripCount, blob)
-                        for (pId in decoded.profileIds) {
-                            neededProfiles.add(pId)
+                        val decoded = safeDecodeSchedule(tripCount, cursor.getBlob(4))
+                        if (decoded != null) {
+                            for (pId in decoded.profileIds) {
+                                neededProfiles.add(pId)
+                            }
                         }
                         decoded
-                    }
+                    } ?: continue
+
                     hits.add(
                         StopPatternHit(
                             patternId = patternId,
@@ -383,7 +465,8 @@ class TransitScheduleRepository(
 
             for (hit in hits) {
                 val sched = hit.schedule
-                for (tripIdx in 0 until hit.tripCount) {
+                val safeTripCount = minOf(hit.tripCount, sched.startSecs.size)
+                for (tripIdx in 0 until safeTripCount) {
                     val sIdx = sched.serviceIndices[tripIdx]
                     val inToday = sIdx in activeToday
                     val inTomorrow = now.hour >= 4 && sIdx in activeTomorrow
@@ -510,8 +593,7 @@ class TransitScheduleRepository(
             while (cursor.moveToNext()) {
                 val patternId = cursor.getInt(0)
                 val tripCount = cursor.getInt(6)
-                val blob = cursor.getBlob(7) ?: ByteArray(0)
-                val decoded = TransitV6Codec.decodeSchedule(tripCount, blob)
+                val decoded = safeDecodeSchedule(tripCount, cursor.getBlob(7)) ?: continue
                 for (pId in decoded.profileIds) {
                     neededProfiles.add(pId)
                 }
@@ -545,7 +627,8 @@ class TransitScheduleRepository(
 
         for (pData in patternDataList) {
             val sched = pData.schedule
-            for (tripIdx in 0 until pData.tripCount) {
+            val safeTripCount = minOf(pData.tripCount, sched.startSecs.size)
+            for (tripIdx in 0 until safeTripCount) {
                 if (sched.serviceIndices[tripIdx] !in activeServices) continue
                 val profile = profiles[sched.profileIds[tripIdx]] ?: continue
                 if (pData.stopSeqZeroBased >= profile.depOffsets.size) continue
@@ -615,7 +698,6 @@ class TransitScheduleRepository(
     ): LocalDate? {
         val cleanIds = routeIds.filter { it.isNotBlank() }.distinct()
         if (cleanIds.isEmpty()) return null
-        val placeholders = cleanIds.joinToString(",") { "?" }
         val bit = TransitV6Codec.weekdayBit(dayOfWeek)
         try {
             val endDateInt = db.rawQuery(
@@ -643,14 +725,14 @@ class TransitScheduleRepository(
         routeId: String,
         dayOfWeek: DayOfWeek,
         referenceStopId: String? = null,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = nowIsrael()
     ): List<Departure> = getDeparturesForDayOfWeek(listOf(routeId), dayOfWeek, referenceStopId, now)
 
     fun getDeparturesForDayOfWeek(
         routeIds: List<String>,
         dayOfWeek: DayOfWeek,
         referenceStopId: String? = null,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = nowIsrael()
     ): List<Departure> {
         val cleanIds = routeIds.filter { it.isNotBlank() }.distinct()
         if (cleanIds.isEmpty()) return emptyList()
@@ -686,13 +768,13 @@ class TransitScheduleRepository(
     fun getNextDepartureForLineAtStop(
         routeId: String,
         stopId: String? = null,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = nowIsrael()
     ): LineNextDepartureInfo = getNextDepartureForLineAtStop(listOf(routeId), stopId, now)
 
     fun getNextDepartureForLineAtStop(
         routeIds: List<String>,
         stopId: String? = null,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = nowIsrael()
     ): LineNextDepartureInfo {
         val cleanIds = routeIds.filter { it.isNotBlank() }.distinct()
         val emptyResult = LineNextDepartureInfo(
