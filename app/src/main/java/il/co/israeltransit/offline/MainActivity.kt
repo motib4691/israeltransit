@@ -18,7 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.maps.OfflineMapScreen
+import org.json.JSONArray
+import org.json.JSONObject
 
 sealed class AppScreen {
     data object Home : AppScreen()
@@ -52,6 +57,109 @@ sealed class AppScreen {
     data object UpdateData : AppScreen()
     data object Settings : AppScreen()
 }
+
+private fun stopToJson(stop: TransitRepository.TransitStop): JSONObject {
+    return JSONObject().apply {
+        put("stopId", stop.stopId)
+        put("name", stop.name)
+        if (stop.latitude != null) put("lat", stop.latitude)
+        if (stop.longitude != null) put("lon", stop.longitude)
+        put("stopCode", stop.stopCode)
+        if (stop.customName != null) put("customName", stop.customName)
+        put("kind", stop.transportKind.name)
+    }
+}
+
+private fun jsonToStop(obj: JSONObject?): TransitRepository.TransitStop? {
+    if (obj == null) return null
+    val stopId = obj.optString("stopId")
+    if (stopId.isEmpty()) return null
+    val kindName = obj.optString("kind", TransitRepository.StopTransportKind.BUS.name)
+    val kind = try {
+        TransitRepository.StopTransportKind.valueOf(kindName)
+    } catch (_: Exception) {
+        TransitRepository.StopTransportKind.BUS
+    }
+    return TransitRepository.TransitStop(
+        stopId = stopId,
+        name = obj.optString("name"),
+        latitude = if (obj.has("lat") && !obj.isNull("lat")) obj.getDouble("lat") else null,
+        longitude = if (obj.has("lon") && !obj.isNull("lon")) obj.getDouble("lon") else null,
+        stopCode = obj.optString("stopCode", stopId),
+        customName = if (obj.has("customName") && !obj.isNull("customName")) obj.optString("customName") else null,
+        transportKind = kind
+    )
+}
+
+private fun appScreenToJson(screen: AppScreen): JSONObject {
+    return JSONObject().apply {
+        when (screen) {
+            is AppScreen.Home -> put("type", "Home")
+            is AppScreen.StopSearch -> {
+                put("type", "StopSearch")
+                screen.initialStop?.let { put("stop", stopToJson(it)) }
+            }
+            is AppScreen.LineSearch -> {
+                put("type", "LineSearch")
+                screen.initialLineNumber?.let { put("lineNumber", it) }
+                screen.initialRouteId?.let { put("routeId", it) }
+            }
+            is AppScreen.RoutePlanner -> {
+                put("type", "RoutePlanner")
+                screen.initialOrigin?.let { put("origin", stopToJson(it)) }
+                screen.initialDestination?.let { put("destination", stopToJson(it)) }
+                put("focusDest", screen.focusDestination)
+            }
+            is AppScreen.SavedStops -> put("type", "SavedStops")
+            is AppScreen.OfflineMap -> put("type", "OfflineMap")
+            is AppScreen.UpdateData -> put("type", "UpdateData")
+            is AppScreen.Settings -> put("type", "Settings")
+        }
+    }
+}
+
+private fun jsonToAppScreen(obj: JSONObject): AppScreen {
+    return when (obj.optString("type")) {
+        "StopSearch" -> AppScreen.StopSearch(
+            initialStop = jsonToStop(obj.optJSONObject("stop"))
+        )
+        "LineSearch" -> AppScreen.LineSearch(
+            initialLineNumber = if (obj.has("lineNumber") && !obj.isNull("lineNumber")) obj.optString("lineNumber") else null,
+            initialRouteId = if (obj.has("routeId") && !obj.isNull("routeId")) obj.optString("routeId") else null
+        )
+        "RoutePlanner" -> AppScreen.RoutePlanner(
+            initialOrigin = jsonToStop(obj.optJSONObject("origin")),
+            initialDestination = jsonToStop(obj.optJSONObject("destination")),
+            focusDestination = obj.optBoolean("focusDest", false)
+        )
+        "SavedStops" -> AppScreen.SavedStops
+        "OfflineMap" -> AppScreen.OfflineMap
+        "UpdateData" -> AppScreen.UpdateData
+        "Settings" -> AppScreen.Settings
+        else -> AppScreen.Home
+    }
+}
+
+private val AppScreenBackStackSaver = Saver<SnapshotStateList<AppScreen>, String>(
+    save = { list ->
+        val arr = JSONArray()
+        list.forEach { arr.put(appScreenToJson(it)) }
+        arr.toString()
+    },
+    restore = { raw ->
+        val restored = mutableStateListOf<AppScreen>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                restored.add(jsonToAppScreen(obj))
+            }
+        } catch (_: Exception) {
+        }
+        if (restored.isEmpty()) restored.add(AppScreen.Home)
+        restored
+    }
+)
 
 data class IncomingImportRequest(
     val uri: Uri,
@@ -134,37 +242,56 @@ fun TransitApp(
     val colorTheme = settings.colorTheme
     val secondaryColor = settings.resolveSecondaryColor()
     val highContrast = settings.highContrastMode
+    val resolvedBackground = settings.resolveBackgroundColor(isDark)
 
-    val colorScheme = if (isDark) {
+    val baseColorScheme = if (isDark) {
         darkColorScheme(
             primary = colorTheme.primary,
             secondary = secondaryColor,
-            background = if (highContrast) Color(0xFF000000) else colorTheme.backgroundDark,
-            surface = if (highContrast) Color(0xFF0E131C) else colorTheme.surfaceDark,
-            surfaceVariant = colorTheme.accentSoftDark,
-            onBackground = if (highContrast) Color.White else Color.Unspecified,
-            onSurface = if (highContrast) Color.White else Color.Unspecified,
-            outline = if (highContrast) Color(0xFFCBD5E1) else Color.Unspecified
+            background = resolvedBackground,
+            surface = colorTheme.surfaceDark,
+            surfaceVariant = colorTheme.accentSoftDark
         )
     } else {
         lightColorScheme(
             primary = colorTheme.primary,
             secondary = secondaryColor,
-            background = if (highContrast) Color(0xFFFFFFFF) else colorTheme.backgroundLight,
+            background = resolvedBackground,
             surface = Color(0xFFFFFFFF),
-            surfaceVariant = colorTheme.accentSoftLight,
-            onBackground = if (highContrast) Color(0xFF090D14) else Color.Unspecified,
-            onSurface = if (highContrast) Color(0xFF090D14) else Color.Unspecified,
-            outline = if (highContrast) Color(0xFF334155) else Color.Unspecified
+            surfaceVariant = colorTheme.accentSoftLight
         )
     }
 
-    val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.Home) }
+    val colorScheme = if (highContrast) {
+        if (isDark) {
+            baseColorScheme.copy(
+                background = Color(0xFF000000),
+                surface = Color(0xFF0E131C),
+                onBackground = Color.White,
+                onSurface = Color.White,
+                outline = Color(0xFFCBD5E1)
+            )
+        } else {
+            baseColorScheme.copy(
+                background = Color(0xFFFFFFFF),
+                surface = Color(0xFFFFFFFF),
+                onBackground = Color(0xFF090D14),
+                onSurface = Color(0xFF090D14),
+                outline = Color(0xFF334155)
+            )
+        }
+    } else {
+        baseColorScheme
+    }
+
+    val backStack = rememberSaveable(saver = AppScreenBackStackSaver) {
+        mutableStateListOf<AppScreen>(AppScreen.Home)
+    }
     val currentScreen = backStack.lastOrNull() ?: AppScreen.Home
     val stateHolder = rememberSaveableStateHolder()
 
-    var activeImportUri by remember { mutableStateOf<Uri?>(null) }
-    var activeImportName by remember { mutableStateOf<String?>(null) }
+    var activeImportUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var activeImportName by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun screenStateKey(index: Int, screen: AppScreen): String =
         "${index}_${screen.javaClass.name}"
