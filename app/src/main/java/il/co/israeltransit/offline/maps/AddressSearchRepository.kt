@@ -68,42 +68,120 @@ class AddressSearchRepository(context: Context) {
     }
 
     private fun sqlStrippedExpr(col: String): String {
-        return "REPLACE(REPLACE(REPLACE(REPLACE($col, 'י', ''), 'ו', ''), '\"', ''), '''', '')"
+        return "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE($col, 'י', ''), 'ו', ''), '\"', ''), '''', ''), '״', ''), '׳', ''))"
     }
 
-    private fun skeletonOf(text: String): String {
-        return TransitRepository.normalizeSearchPunctuation(text)
+    private fun tokenSkeleton(token: String): String {
+        return token
+            .replace("[\"'״׳]".toRegex(), "")
             .replace("י", "")
             .replace("ו", "")
             .trim()
+            .lowercase()
     }
 
-    private fun matchesFuzzy(candidate: String, rawQuery: String): Boolean {
-        val qNorm = TransitRepository.normalizeSearchPunctuation(rawQuery)
-        val qFuzzy = TransitRepository.normalizeHebrewForSearch(rawQuery)
-        val cNorm = TransitRepository.normalizeSearchPunctuation(candidate)
-        val cFuzzy = TransitRepository.normalizeHebrewForSearch(candidate)
-        if (qNorm.isEmpty()) return true
-        val tokens = qNorm.split(" ").filter { it.isNotEmpty() }
-        val fuzzyTokens = qFuzzy.split(" ").filter { it.isNotEmpty() }
-        return tokens.all { cNorm.contains(it) } ||
-            (fuzzyTokens.isNotEmpty() && fuzzyTokens.all { cFuzzy.contains(it) })
+    private fun buildDualTokenWhereClause(
+        column: String,
+        rawQuery: String,
+        expQuery: String,
+        argsOut: MutableList<String>
+    ): String {
+        val rawTokens = TransitRepository.normalizePunctuationRaw(rawQuery)
+            .split(" ").filter { it.isNotEmpty() }
+        val expTokens = TransitRepository.normalizeSearchPunctuation(expQuery)
+            .split(" ").filter { it.isNotEmpty() }
+
+        fun buildTokensCondition(tokens: List<String>): String? {
+            if (tokens.isEmpty()) return null
+            val parts = mutableListOf<String>()
+            val strippedCol = sqlStrippedExpr(column)
+            for (tok in tokens) {
+                val skel = tokenSkeleton(tok)
+                if (skel.length >= 2) {
+                    parts.add("($column LIKE ? OR $strippedCol LIKE ?)")
+                    argsOut.add("%$tok%")
+                    argsOut.add("%$skel%")
+                } else {
+                    parts.add("$column LIKE ?")
+                    argsOut.add("%$tok%")
+                }
+            }
+            return "(" + parts.joinToString(" AND ") + ")"
+        }
+
+        val rawCond = buildTokensCondition(rawTokens)
+        val expCond = if (expTokens != rawTokens) buildTokensCondition(expTokens) else null
+
+        return when {
+            rawCond != null && expCond != null -> "($rawCond OR $expCond)"
+            rawCond != null -> rawCond
+            expCond != null -> expCond
+            else -> "$column LIKE ?".also { argsOut.add("%${rawQuery.trim()}%") }
+        }
+    }
+
+    private fun matchesQueryWords(candidate: String, rawQuery: String): Boolean {
+        val rawClean = TransitRepository.normalizePunctuationRaw(rawQuery)
+        val expClean = TransitRepository.normalizeSearchPunctuation(rawQuery)
+        if (rawClean.isEmpty() && expClean.isEmpty()) return true
+
+        val rawTokens = rawClean.split(" ").filter { it.isNotEmpty() }
+        val expTokens = expClean.split(" ").filter { it.isNotEmpty() }
+        val rawFuzzyTokens = TransitRepository.normalizeHebrewForSearchRaw(rawQuery)
+            .split(" ").filter { it.isNotEmpty() }
+        val expFuzzyTokens = TransitRepository.normalizeHebrewForSearch(rawQuery)
+            .split(" ").filter { it.isNotEmpty() }
+
+        val candRawWords = TransitRepository.normalizePunctuationRaw(candidate)
+            .split(" ").filter { it.isNotEmpty() }
+        val candExpWords = TransitRepository.normalizeSearchPunctuation(candidate)
+            .split(" ").filter { it.isNotEmpty() }
+        val candRawFuzzyWords = TransitRepository.normalizeHebrewForSearchRaw(candidate)
+            .split(" ").filter { it.isNotEmpty() }
+        val candExpFuzzyWords = TransitRepository.normalizeHebrewForSearch(candidate)
+            .split(" ").filter { it.isNotEmpty() }
+
+        return TransitRepository.tokensMatchWords(rawTokens, candRawWords) ||
+            TransitRepository.tokensMatchWords(expTokens, candExpWords) ||
+            TransitRepository.tokensMatchWords(rawFuzzyTokens, candRawFuzzyWords) ||
+            TransitRepository.tokensMatchWords(expFuzzyTokens, candExpFuzzyWords)
+    }
+
+    private fun matchRank(candidateTitle: String, rawQuery: String): Int {
+        val rawClean = TransitRepository.normalizePunctuationRaw(rawQuery)
+        val expClean = TransitRepository.normalizeSearchPunctuation(rawQuery)
+        val rawFuzzy = TransitRepository.normalizeHebrewForSearchRaw(rawQuery)
+        val expFuzzy = TransitRepository.normalizeHebrewForSearch(rawQuery)
+
+        val candRaw = TransitRepository.normalizePunctuationRaw(candidateTitle)
+        val candExp = TransitRepository.normalizeSearchPunctuation(candidateTitle)
+        val candRawFuzzy = TransitRepository.normalizeHebrewForSearchRaw(candidateTitle)
+        val candExpFuzzy = TransitRepository.normalizeHebrewForSearch(candidateTitle)
+
+        return when {
+            candRaw == rawClean || candExp == expClean -> 0
+            candRawFuzzy == rawFuzzy || candExpFuzzy == expFuzzy -> 1
+            candRaw.startsWith(rawClean) || candExp.startsWith(expClean) -> 2
+            candRawFuzzy.startsWith(rawFuzzy) || candExpFuzzy.startsWith(expFuzzy) -> 3
+            else -> 4
+        }
     }
 
     fun search(
         rawQuery: String,
-        limit: Int = 25,
-        preferredCity: String = ""
+        limit: Int = 15,
+        preferredCity: String = "",
+        includeTransitStations: Boolean = false
     ): List<AddressResult> {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
 
         val db = openReadOnly() ?: return emptyList()
         val results = mutableListOf<AddressResult>()
-        val safeLimit = limit.coerceIn(1, 100)
+        val safeLimit = limit.coerceIn(1, 15)
+        val sqlFetchLimit = 250
 
         try {
-            // הפרדה לפי פסיק אם המשתמש הקליד "רחוב, עיר"
             val commaParts = trimmed.split(",")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -112,7 +190,6 @@ class AddressSearchRepository(context: Context) {
             val secondPart = commaParts.getOrNull(1).orEmpty()
             val expandedSecond = TransitRepository.expandHebrewAbbreviations(secondPart)
 
-            // זיהוי מספר בית (למשל "הרצל 15" או "הרצל 15א")
             val tokens = firstPart.split(Regex("\\s+")).filter { it.isNotEmpty() }
             val houseNumberToken = if (tokens.size >= 2) {
                 tokens.lastOrNull { token ->
@@ -125,91 +202,106 @@ class AddressSearchRepository(context: Context) {
             } else {
                 firstPart
             }
-            val streetWords = TransitRepository.expandHebrewAbbreviations(rawStreetWords)
+            val expandedStreetWords = TransitRepository.expandHebrewAbbreviations(rawStreetWords)
             val expandedTrimmed = TransitRepository.expandHebrewAbbreviations(trimmed)
 
-            // 1. חיפוש כתובת מדויקת עם מספר בית אם הוזן מספר
-            if (houseNumberToken != null && streetWords.isNotBlank()) {
-                val streetSkel = skeletonOf(streetWords)
-                val streetCond = if (streetSkel.length >= 2) {
-                    "(s.street_name LIKE ? OR ${sqlStrippedExpr("s.street_name")} LIKE ?)"
-                } else {
-                    "s.street_name LIKE ?"
-                }
-
-                val citySkel = skeletonOf(expandedSecond)
-                val cityCond = if (expandedSecond.isNotEmpty()) {
-                    if (citySkel.length >= 2) {
-                        " AND (s.city LIKE ? OR ${sqlStrippedExpr("s.city")} LIKE ?)"
-                    } else {
-                        " AND s.city LIKE ?"
-                    }
+            // 1. חיפוש כתובת מדויקת עם מספר בית: איתור street_id בטבלת streets תחילה (ללא סריקת REPLACE על טבלת addresses)
+            if (houseNumberToken != null && rawStreetWords.isNotBlank()) {
+                val streetIdsArgs = mutableListOf<String>()
+                val streetWhere = buildDualTokenWhereClause(
+                    column = "street_name",
+                    rawQuery = rawStreetWords,
+                    expQuery = expandedStreetWords,
+                    argsOut = streetIdsArgs
+                )
+                val cityWhere = if (secondPart.isNotEmpty()) {
+                    " AND " + buildDualTokenWhereClause(
+                        column = "city",
+                        rawQuery = secondPart,
+                        expQuery = expandedSecond,
+                        argsOut = streetIdsArgs
+                    )
                 } else ""
 
-                val sql = """
-                    SELECT s.city, s.street_name, a.house_number, a.lat, a.lon
-                    FROM addresses a
-                    JOIN streets s ON s.street_id = a.street_id
-                    WHERE $streetCond AND a.house_number = ?$cityCond
-                    ORDER BY CASE WHEN s.street_name = ? THEN 0 ELSE 1 END, s.city, s.street_name
-                    LIMIT ?
-                """.trimIndent()
-
-                val args = mutableListOf<String>()
-                args.add("%$streetWords%")
-                if (streetSkel.length >= 2) args.add("%$streetSkel%")
-                args.add(houseNumberToken)
-                if (expandedSecond.isNotEmpty()) {
-                    args.add("%$expandedSecond%")
-                    if (citySkel.length >= 2) args.add("%$citySkel%")
-                }
-                args.add(streetWords)
-                args.add(maxOf(safeLimit, 25).toString())
-
-                db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+                val matchedStreetIds = mutableListOf<Long>()
+                db.rawQuery(
+                    """
+                    SELECT street_id, city, street_name
+                    FROM streets
+                    WHERE $streetWhere$cityWhere
+                    LIMIT 120
+                    """.trimIndent(),
+                    streetIdsArgs.toTypedArray()
+                ).use { cursor ->
                     while (cursor.moveToNext()) {
-                        val city = cursor.getString(0) ?: ""
-                        val street = cursor.getString(1) ?: ""
-                        val house = cursor.getString(2) ?: ""
-                        val lat = cursor.getDouble(3)
-                        val lon = cursor.getDouble(4)
+                        val sId = cursor.getLong(0)
+                        val cName = cursor.getString(1) ?: ""
+                        val stName = cursor.getString(2) ?: ""
+                        if (!matchesQueryWords(stName, rawStreetWords)) continue
+                        if (secondPart.isNotEmpty() && !matchesQueryWords(cName, secondPart)) continue
+                        matchedStreetIds.add(sId)
+                    }
+                }
 
-                        if (!matchesFuzzy(street, streetWords)) continue
-                        if (expandedSecond.isNotEmpty() && !matchesFuzzy(city, expandedSecond)) continue
+                if (matchedStreetIds.isNotEmpty()) {
+                    val chunk = matchedStreetIds.take(80)
+                    val placeholders = chunk.joinToString(",") { "?" }
+                    val addrArgs = (chunk.map { it.toString() } + listOf(houseNumberToken, "40")).toTypedArray()
+                    db.rawQuery(
+                        """
+                        SELECT s.city, s.street_name, a.house_number, a.lat, a.lon
+                        FROM addresses a
+                        JOIN streets s ON s.street_id = a.street_id
+                        WHERE a.street_id IN ($placeholders) AND a.house_number = ?
+                        LIMIT ?
+                        """.trimIndent(),
+                        addrArgs
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val city = cursor.getString(0) ?: ""
+                            val street = cursor.getString(1) ?: ""
+                            val house = cursor.getString(2) ?: ""
+                            val lat = cursor.getDouble(3)
+                            val lon = cursor.getDouble(4)
 
-                        results.add(
-                            AddressResult(
-                                title = "$street $house",
-                                subtitle = city.ifBlank { "כתובת" },
-                                latitude = lat,
-                                longitude = lon,
-                                kind = ResultKind.ADDRESS
+                            results.add(
+                                AddressResult(
+                                    title = "$street $house",
+                                    subtitle = city.ifBlank { "כתובת" },
+                                    latitude = lat,
+                                    longitude = lon,
+                                    kind = ResultKind.ADDRESS
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
 
-            // 2. חיפוש ערים, יישובים, שכונות ומוסדות/אתרים מרכזיים (רק אם לא הוזן מספר בית או פסיק)
+            // 2. חיפוש ערים, יישובים, שכונות ומוסדות/אתרים מרכזיים (ללא כפילויות של תחנות תחבורה שכבר קיימות במאגר התחבורה)
             if (houseNumberToken == null && secondPart.isEmpty()) {
-                val placeSkel = skeletonOf(expandedTrimmed)
-                val placeCond = if (placeSkel.length >= 2) {
-                    "(name LIKE ? OR ${sqlStrippedExpr("name")} LIKE ?)"
-                } else {
-                    "name LIKE ?"
-                }
                 val placeArgs = mutableListOf<String>()
-                placeArgs.add("%$expandedTrimmed%")
-                if (placeSkel.length >= 2) placeArgs.add("%$placeSkel%")
+                val placeWhere = buildDualTokenWhereClause(
+                    column = "name",
+                    rawQuery = trimmed,
+                    expQuery = expandedTrimmed,
+                    argsOut = placeArgs
+                )
+                val stationFilter = if (includeTransitStations) {
+                    ""
+                } else {
+                    " AND kind NOT IN ('train_station', 'bus_station')"
+                }
+
                 placeArgs.add(expandedTrimmed)
                 placeArgs.add("$expandedTrimmed%")
-                placeArgs.add(30.toString())
+                placeArgs.add(sqlFetchLimit.toString())
 
                 db.rawQuery(
                     """
                     SELECT name, kind, lat, lon
                     FROM places
-                    WHERE $placeCond
+                    WHERE $placeWhere$stationFilter
                     ORDER BY
                         CASE
                             WHEN name = ? THEN 0
@@ -238,7 +330,7 @@ class AddressSearchRepository(context: Context) {
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(0) ?: continue
-                        if (!matchesFuzzy(name, expandedTrimmed)) continue
+                        if (!matchesQueryWords(name, trimmed)) continue
 
                         val kindStr = cursor.getString(1) ?: ""
                         val lat = cursor.getDouble(2)
@@ -276,23 +368,30 @@ class AddressSearchRepository(context: Context) {
             }
 
             // 3. חיפוש רחובות
-            val streetQuery = streetWords.ifBlank { expandedTrimmed }
-            val streetSkel = skeletonOf(streetQuery)
-            val streetCond = if (streetSkel.length >= 2) {
-                "(street_name LIKE ? OR ${sqlStrippedExpr("street_name")} LIKE ?)"
-            } else {
-                "street_name LIKE ?"
-            }
-            val citySkel = skeletonOf(expandedSecond)
-            val cityCond = if (expandedSecond.isNotEmpty()) {
-                if (citySkel.length >= 2) {
-                    " AND (city LIKE ? OR ${sqlStrippedExpr("city")} LIKE ?)"
-                } else {
-                    " AND city LIKE ?"
-                }
+            val rawStreetQuery = rawStreetWords.ifBlank { trimmed }
+            val expStreetQuery = expandedStreetWords.ifBlank { expandedTrimmed }
+            val streetArgs = mutableListOf<String>()
+            val streetCond = buildDualTokenWhereClause(
+                column = "street_name",
+                rawQuery = rawStreetQuery,
+                expQuery = expStreetQuery,
+                argsOut = streetArgs
+            )
+            val cityCond = if (secondPart.isNotEmpty()) {
+                " AND " + buildDualTokenWhereClause(
+                    column = "city",
+                    rawQuery = secondPart,
+                    expQuery = expandedSecond,
+                    argsOut = streetArgs
+                )
             } else ""
 
-            val streetSql = """
+            streetArgs.add(expStreetQuery)
+            streetArgs.add("$expStreetQuery%")
+            streetArgs.add(sqlFetchLimit.toString())
+
+            db.rawQuery(
+                """
                 SELECT city, street_name, lat, lon
                 FROM streets
                 WHERE $streetCond$cityCond
@@ -300,25 +399,14 @@ class AddressSearchRepository(context: Context) {
                     CASE WHEN street_name = ? THEN 0 WHEN street_name LIKE ? THEN 1 ELSE 2 END,
                     city, street_name
                 LIMIT ?
-            """.trimIndent()
-
-            val streetArgs = mutableListOf<String>()
-            streetArgs.add("%$streetQuery%")
-            if (streetSkel.length >= 2) streetArgs.add("%$streetSkel%")
-            if (expandedSecond.isNotEmpty()) {
-                streetArgs.add("%$expandedSecond%")
-                if (citySkel.length >= 2) streetArgs.add("%$citySkel%")
-            }
-            streetArgs.add(streetQuery)
-            streetArgs.add("$streetQuery%")
-            streetArgs.add((safeLimit * 2).toString())
-
-            db.rawQuery(streetSql, streetArgs.toTypedArray()).use { cursor ->
+                """.trimIndent(),
+                streetArgs.toTypedArray()
+            ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val city = cursor.getString(0) ?: ""
                     val street = cursor.getString(1) ?: continue
-                    if (!matchesFuzzy(street, streetQuery)) continue
-                    if (expandedSecond.isNotEmpty() && !matchesFuzzy(city, expandedSecond)) continue
+                    if (!matchesQueryWords(street, rawStreetQuery)) continue
+                    if (secondPart.isNotEmpty() && !matchesQueryWords(city, secondPart)) continue
 
                     val lat = cursor.getDouble(2)
                     val lon = cursor.getDouble(3)
@@ -335,73 +423,83 @@ class AddressSearchRepository(context: Context) {
                 }
             }
 
-            // 4. אם המשתמש הקליד "שםרחוב שםעיר" בלי פסיק (למשל "הרצל רחובות" או "ככר דניה ירושלים")
-            val expandedTokens = expandedTrimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            if (secondPart.isEmpty() && houseNumberToken == null && expandedTokens.size >= 2) {
-                val possibleStreet = expandedTokens.dropLast(1).joinToString(" ")
-                val possibleCity = expandedTokens.last()
-                val pStreetSkel = skeletonOf(possibleStreet)
-                val pCitySkel = skeletonOf(possibleCity)
+            // 4. אם המשתמש הקליד "שםרחוב שםעיר" בלי פסיק (כולל ערים בנות שתי מילים כמו "הרצל תל אביב")
+            val rawTokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (secondPart.isEmpty() && houseNumberToken == null && rawTokens.size >= 2) {
+                val maxCityWords = minOf(2, rawTokens.size - 1)
+                for (cityWordCount in 1..maxCityWords) {
+                    val splitIdx = rawTokens.size - cityWordCount
+                    val possibleStreetRaw = rawTokens.subList(0, splitIdx).joinToString(" ")
+                    val possibleCityRaw = rawTokens.subList(splitIdx, rawTokens.size).joinToString(" ")
+                    val possibleStreetExp = TransitRepository.expandHebrewAbbreviations(possibleStreetRaw)
+                    val possibleCityExp = TransitRepository.expandHebrewAbbreviations(possibleCityRaw)
 
-                val psCond = if (pStreetSkel.length >= 2) {
-                    "(street_name LIKE ? OR ${sqlStrippedExpr("street_name")} LIKE ?)"
-                } else {
-                    "street_name LIKE ?"
-                }
-                val pcCond = if (pCitySkel.length >= 2) {
-                    "(city LIKE ? OR ${sqlStrippedExpr("city")} LIKE ?)"
-                } else {
-                    "city LIKE ?"
-                }
+                    val comboArgs = mutableListOf<String>()
+                    val psCond = buildDualTokenWhereClause(
+                        column = "street_name",
+                        rawQuery = possibleStreetRaw,
+                        expQuery = possibleStreetExp,
+                        argsOut = comboArgs
+                    )
+                    val pcCond = buildDualTokenWhereClause(
+                        column = "city",
+                        rawQuery = possibleCityRaw,
+                        expQuery = possibleCityExp,
+                        argsOut = comboArgs
+                    )
+                    comboArgs.add(possibleStreetExp)
+                    comboArgs.add("40")
 
-                val comboArgs = mutableListOf<String>()
-                comboArgs.add("%$possibleStreet%")
-                if (pStreetSkel.length >= 2) comboArgs.add("%$pStreetSkel%")
-                comboArgs.add("%$possibleCity%")
-                if (pCitySkel.length >= 2) comboArgs.add("%$pCitySkel%")
-                comboArgs.add(possibleStreet)
+                    db.rawQuery(
+                        """
+                        SELECT city, street_name, lat, lon
+                        FROM streets
+                        WHERE $psCond AND $pcCond
+                        ORDER BY CASE WHEN street_name = ? THEN 0 ELSE 1 END, city, street_name
+                        LIMIT ?
+                        """.trimIndent(),
+                        comboArgs.toTypedArray()
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val city = cursor.getString(0) ?: ""
+                            val street = cursor.getString(1) ?: continue
+                            if (!matchesQueryWords(street, possibleStreetRaw) ||
+                                !matchesQueryWords(city, possibleCityRaw)
+                            ) {
+                                continue
+                            }
 
-                db.rawQuery(
-                    """
-                    SELECT city, street_name, lat, lon
-                    FROM streets
-                    WHERE $psCond AND $pcCond
-                    ORDER BY CASE WHEN street_name = ? THEN 0 ELSE 1 END, city, street_name
-                    LIMIT 20
-                    """.trimIndent(),
-                    comboArgs.toTypedArray()
-                ).use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val city = cursor.getString(0) ?: ""
-                        val street = cursor.getString(1) ?: continue
-                        if (!matchesFuzzy(street, possibleStreet) || !matchesFuzzy(city, possibleCity)) continue
-
-                        val lat = cursor.getDouble(2)
-                        val lon = cursor.getDouble(3)
-                        results.add(
-                            AddressResult(
-                                title = street,
-                                subtitle = if (city.isNotBlank()) "רחוב • $city" else "רחוב",
-                                latitude = lat,
-                                longitude = lon,
-                                kind = ResultKind.STREET
+                            val lat = cursor.getDouble(2)
+                            val lon = cursor.getDouble(3)
+                            results.add(
+                                AddressResult(
+                                    title = street,
+                                    subtitle = if (city.isNotBlank()) "רחוב • $city" else "רחוב",
+                                    latitude = lat,
+                                    longitude = lon,
+                                    kind = ResultKind.STREET
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
-
         } catch (_: Exception) {
             // אם מאגר הכתובות טרם יובא או חלקי - מחזיר מה שנמצא בלי לקרוס
         } finally {
             db.close()
         }
 
+        val rankBaseQuery = rawQuery.split(",").firstOrNull()?.trim().orEmpty().ifBlank { trimmed }
         val distinctResults = results.distinctBy { "${it.kind}|${it.title}|${it.subtitle}" }
-        val rankedResults = if (preferredCity.isNotBlank()) {
-            distinctResults.sortedWith(
-                compareBy<AddressResult>(
-                    { item ->
+
+        val rankedResults = distinctResults.sortedWith(
+            compareBy<AddressResult>(
+                { item -> matchRank(item.title, rankBaseQuery) },
+                { item ->
+                    if (preferredCity.isBlank()) {
+                        1
+                    } else {
                         val cityPart = when (item.kind) {
                             ResultKind.CITY -> item.title
                             ResultKind.STREET -> item.subtitle.removePrefix("רחוב • ").trim()
@@ -409,21 +507,19 @@ class AddressSearchRepository(context: Context) {
                             ResultKind.PLACE -> ""
                         }
                         if (cityPart.isNotEmpty() && TransitRepository.citiesMatch(cityPart, preferredCity)) 0 else 1
-                    },
-                    { item ->
-                        val normTitle = TransitRepository.normalizeSearchPunctuation(item.title)
-                        val normQ = TransitRepository.normalizeSearchPunctuation(trimmed)
-                        when {
-                            normTitle == normQ -> 0
-                            normTitle.startsWith(normQ) -> 1
-                            else -> 2
-                        }
                     }
-                )
+                },
+                { item ->
+                    when (item.kind) {
+                        ResultKind.ADDRESS -> 0
+                        ResultKind.CITY -> 1
+                        ResultKind.PLACE -> 2
+                        ResultKind.STREET -> 3
+                    }
+                },
+                { it.title }
             )
-        } else {
-            distinctResults
-        }
+        )
 
         return rankedResults.take(safeLimit)
     }
@@ -436,7 +532,6 @@ class AddressSearchRepository(context: Context) {
         val cosLat = cos(Math.toRadians(latitude)).coerceAtLeast(0.1)
 
         try {
-            // 1. חיפוש כתובת/בניין קרוב ברדיוס של ~180 מטר
             val aLat = 0.0018
             val aLon = 0.0018 / cosLat
 
@@ -476,7 +571,6 @@ class AddressSearchRepository(context: Context) {
 
             if (bestAddressLabel != null) return bestAddressLabel
 
-            // 2. חיפוש רחוב קרוב ברדיוס של ~900 מטר
             val dLat = 0.0085
             val dLon = 0.0085 / cosLat
 
@@ -513,7 +607,6 @@ class AddressSearchRepository(context: Context) {
 
             if (bestStreet != null) return bestStreet
 
-            // 3. גיבוי: עדיפות לשכונה/רובע בטווח של ~2.5 ק"מ על פני כפר/יישוב חיצוני סמוך
             val nDelta = 0.025
             val nLonDelta = 0.025 / cosLat
             var bestNeighbourhood: String? = null
@@ -547,7 +640,6 @@ class AddressSearchRepository(context: Context) {
                 }
             }
 
-            // חיפוש עיר/יישוב קרוב ברדיוס של ~10 ק"מ
             val pDelta = 0.1
             var bestCity: String? = null
             var bestCityDist = Double.MAX_VALUE
