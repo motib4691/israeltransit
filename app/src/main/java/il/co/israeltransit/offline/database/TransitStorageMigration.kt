@@ -241,14 +241,6 @@ class TransitStorageMigration(context: Context) {
                     asset.validate(asset.target)
                 }
 
-                if (targetDatabase.isFile) {
-                    validateDatabase(targetDatabase)
-                }
-
-                if (targetMap.exists()) {
-                    validatePmtiles(targetMap)
-                }
-
                 check(storage.selectLocation(locationId)) {
                     "לא ניתן לשמור את מיקום האחסון החדש"
                 }
@@ -495,8 +487,8 @@ class TransitStorageMigration(context: Context) {
                 "גרסת PMTiles אינה נתמכת"
             }
 
-            // The application uses vector tiles for its road and stop layers.
-            require(header[100].toInt() and 0xFF == 1) {
+            // Byte 99 in PMTiles v3 header is tile_type (1 = MVT vector tiles).
+            require(header[99].toInt() and 0xFF == 1) {
                 "המפה אינה מכילה אריחי Vector מסוג MVT"
             }
         }
@@ -531,19 +523,19 @@ class TransitStorageMigration(context: Context) {
 
         try {
             database.rawQuery(
-                "PRAGMA integrity_check",
+                "PRAGMA quick_check(1)",
                 null
             ).use { cursor ->
                 require(
                     cursor.moveToFirst() &&
-                        cursor.getString(0) == "ok"
+                        cursor.getString(0).equals("ok", ignoreCase = true)
                 ) {
                     "בדיקת תקינות SQLite נכשלה"
                 }
             }
 
             val formatVersion = TransitV6Codec.readFormatVersion(database)
-            require(formatVersion >= TransitDatabase.SUPPORTED_FORMAT_VERSION) {
+            require(formatVersion == TransitDatabase.SUPPORTED_FORMAT_VERSION) {
                 "גרסת מאגר הנתונים אינה נתמכת להעברה"
             }
 
