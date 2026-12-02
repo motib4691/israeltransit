@@ -1566,6 +1566,7 @@ fun RoutePlannerScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = {
                             keyboardController?.hide()
+                            var destinationJustAssigned = false
                             if (selectedDestination == null) {
                                 val firstStop = destinationStopResults.firstOrNull()
                                 val firstAddr = destinationAddressResults.firstOrNull()
@@ -1575,17 +1576,21 @@ fun RoutePlannerScreen(
                                     selectedDestination = autoStop
                                     selectedDestinationLabel = formatted
                                     destinationQuery = formatted
+                                    destinationJustAssigned = true
                                 } else if (firstAddr != null) {
                                     val (synthetic, icon) = addressToSyntheticStop(firstAddr)
                                     val formatted = formatStopFieldDisplay(synthetic, icon)
                                     selectedDestination = synthetic
                                     selectedDestinationLabel = formatted
                                     destinationQuery = formatted
+                                    destinationJustAssigned = true
                                 }
                                 destinationStopResults = emptyList()
                                 destinationAddressResults = emptyList()
                             }
-                            searchRoute()
+                            if (!destinationJustAssigned) {
+                                searchRoute()
+                            }
                         })
                     )
 
