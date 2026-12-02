@@ -99,6 +99,7 @@ private fun formatWaitDuration(minutes: Long): String {
 }
 
 private data class RouteVariant(
+    val patternId: Int,
     val directionId: String,
     val headsign: String,
     val stops: List<TransitRepository.RouteStop>
@@ -112,6 +113,24 @@ private class RouteVariantRepository(
         val variants = linkedMapOf<Int, RouteVariant>()
 
         try {
+            var hasFlags = false
+            try {
+                db.rawQuery("PRAGMA table_info(route_pattern_stops)", null).use { c ->
+                    val nameCol = c.getColumnIndex("name")
+                    if (nameCol >= 0) {
+                        while (c.moveToNext()) {
+                            if (c.getString(nameCol) == "flags") {
+                                hasFlags = true
+                                break
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            val flagsSql = if (hasFlags) "COALESCE(rps.flags, 3)" else "3"
+
             db.rawQuery(
                 """
                 SELECT
@@ -121,7 +140,8 @@ private class RouteVariantRepository(
                     s.stop_id,
                     COALESCE(s.stop_name, ''),
                     rps.stop_sequence,
-                    COALESCE(NULLIF(s.stop_code, ''), s.stop_id) AS real_stop_code
+                    COALESCE(NULLIF(s.stop_code, ''), s.stop_id) AS real_stop_code,
+                    $flagsSql
                 FROM routes r
                 JOIN route_patterns rp ON rp.route_idx = r.route_idx
                 LEFT JOIN headsigns h ON h.headsign_idx = rp.headsign_idx
@@ -141,6 +161,7 @@ private class RouteVariantRepository(
                     if (currentPatternId < 0 || stops.isEmpty()) return
                     if (!variants.containsKey(currentPatternId)) {
                         variants[currentPatternId] = RouteVariant(
+                            patternId = currentPatternId,
                             directionId = directionId,
                             headsign = headsign,
                             stops = stops.toList()
@@ -158,6 +179,8 @@ private class RouteVariantRepository(
                         headsign = cursor.getString(2) ?: ""
                     }
 
+                    val flags = if (cursor.isNull(7)) 3 else cursor.getInt(7)
+
                     stops.add(
                         TransitRepository.RouteStop(
                             stopId = cursor.getString(3) ?: "",
@@ -165,7 +188,9 @@ private class RouteVariantRepository(
                             sequence = cursor.getInt(5),
                             arrivalTime = null,
                             departureTime = null,
-                            stopCode = cursor.getString(6) ?: ""
+                            stopCode = cursor.getString(6) ?: "",
+                            pickupAllowed = (flags and 1) != 0,
+                            dropOffAllowed = (flags and 2) != 0
                         )
                     )
                 }
@@ -417,7 +442,14 @@ fun LineSearchScreen(
         }
     }
 
-    val activeVariant = variants.firstOrNull()
+    val selectedTripPatternId = remember(selectedTripIdForTimeline) {
+        selectedTripIdForTimeline?.substringBefore(":")?.toIntOrNull()
+    }
+    val activeVariant = remember(variants, selectedTripPatternId, nextDepartureInfo?.nextPatternId) {
+        variants.firstOrNull { it.patternId == selectedTripPatternId }
+            ?: variants.firstOrNull { it.patternId == nextDepartureInfo?.nextPatternId }
+            ?: variants.firstOrNull()
+    }
     val currentStops = activeVariant?.stops ?: emptyList()
     val refStop = currentStops.getOrNull(selectedStopSequenceIndex)
 
@@ -503,7 +535,8 @@ fun LineSearchScreen(
                         Text(stringResource(R.string.ui_fafbb6), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         ctx.alternatives.forEach { alt ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(alt.label, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
+                                val altTitle = if (alt.activeWindow.isNotBlank()) "${alt.label} (${alt.activeWindow})" else alt.label
+                                Text(altTitle, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
                                 Text(alt.differenceSummary, style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -625,38 +658,56 @@ fun LineSearchScreen(
     }
 
     val renderLineOnMap: (MapLibreMap) -> Unit = { map ->
+        val stopsSnapshot = currentStops
+        val patternIdSnapshot = activeVariant?.patternId ?: 0
+
         map.getStyle { style ->
             if (!style.isFullyLoaded) return@getStyle
             scope.launch {
-                val stopCoordinates = withContext(Dispatchers.IO) {
-                    val db = database.openReadOnly() ?: return@withContext emptyList()
-                    try {
-                        val coords = mutableListOf<LatLng>()
-                        for (st in currentStops) {
-                            db.rawQuery("SELECT stop_lat, stop_lon FROM stops WHERE stop_id = ? LIMIT 1", arrayOf(st.stopId)).use { c ->
-                                if (c.moveToFirst() && !c.isNull(0) && !c.isNull(1)) {
-                                    coords.add(LatLng(c.getDouble(0), c.getDouble(1)))
+                val (shapeCoordinates, stopCoordinates) = withContext(Dispatchers.IO) {
+                    val shapePts = if (patternIdSnapshot > 0) {
+                        repository.getShapeCoordinatesForPattern(patternIdSnapshot)
+                            .map { (lat, lon) -> LatLng(lat, lon) }
+                    } else {
+                        emptyList()
+                    }
+
+                    val coords = mutableListOf<LatLng>()
+                    val db = database.openReadOnly()
+                    if (db != null) {
+                        try {
+                            for (st in stopsSnapshot) {
+                                db.rawQuery("SELECT stop_lat, stop_lon FROM stops WHERE stop_id = ? LIMIT 1", arrayOf(st.stopId)).use { c ->
+                                    if (c.moveToFirst() && !c.isNull(0) && !c.isNull(1)) {
+                                        coords.add(LatLng(c.getDouble(0), c.getDouble(1)))
+                                    }
                                 }
                             }
+                        } finally {
+                            db.close()
                         }
-                        coords
-                    } finally {
-                        db.close()
                     }
+                    shapePts to coords
                 }
 
                 if (!style.isFullyLoaded) return@launch
 
-                if (stopCoordinates.size >= 2) {
+                val lineCoords = if (shapeCoordinates.size >= 2) shapeCoordinates else stopCoordinates
+                val boundsPoints = if (stopCoordinates.size >= 2) stopCoordinates else lineCoords
+
+                if (lineCoords.size >= 2) {
                     val boundsBuilder = LatLngBounds.Builder()
-                    stopCoordinates.forEach { boundsBuilder.include(it) }
+                    boundsPoints.forEach { boundsBuilder.include(it) }
+                    if (shapeCoordinates.size >= 2) {
+                        shapeCoordinates.forEach { boundsBuilder.include(it) }
+                    }
                     try {
                         map.easeCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 70), 800)
                     } catch (_: Exception) {
-                        map.easeCamera(CameraUpdateFactory.newLatLngZoom(stopCoordinates.first(), 13.0))
+                        map.easeCamera(CameraUpdateFactory.newLatLngZoom(lineCoords.first(), 13.0))
                     }
 
-                    val points = stopCoordinates.map { Point.fromLngLat(it.longitude, it.latitude) }
+                    val points = lineCoords.map { Point.fromLngLat(it.longitude, it.latitude) }
                     val lineString = LineString.fromLngLats(points)
                     val lineSourceId = "line-path-source"
                     val lineLayerId = "line-path-layer"
@@ -674,33 +725,35 @@ fun LineSearchScreen(
                         )
                     )
 
-                    val stopFeatures = stopCoordinates.mapIndexed { idx, coord ->
-                        val color = when (idx) {
-                            0 -> "#2E7D32"
-                            stopCoordinates.lastIndex -> "#C62828"
-                            else -> "#1976D2"
+                    if (stopCoordinates.isNotEmpty()) {
+                        val stopFeatures = stopCoordinates.mapIndexed { idx, coord ->
+                            val color = when (idx) {
+                                0 -> "#2E7D32"
+                                stopCoordinates.lastIndex -> "#C62828"
+                                else -> "#1976D2"
+                            }
+                            val radius = if (idx == 0 || idx == stopCoordinates.lastIndex) 7.0f else 4.5f
+                            Feature.fromGeometry(Point.fromLngLat(coord.longitude, coord.latitude)).apply {
+                                addStringProperty("stop_color", color)
+                                addNumberProperty("stop_radius", radius)
+                            }
                         }
-                        val radius = if (idx == 0 || idx == stopCoordinates.lastIndex) 7.0f else 4.5f
-                        Feature.fromGeometry(Point.fromLngLat(coord.longitude, coord.latitude)).apply {
-                            addStringProperty("stop_color", color)
-                            addNumberProperty("stop_radius", radius)
-                        }
-                    }
 
-                    val stopsSourceId = "line-stops-source"
-                    val stopsLayerId = "line-stops-layer"
-                    if (style.getLayer(stopsLayerId) != null) style.removeLayer(stopsLayerId)
-                    if (style.getSource(stopsSourceId) != null) style.removeSource(stopsSourceId)
+                        val stopsSourceId = "line-stops-source"
+                        val stopsLayerId = "line-stops-layer"
+                        if (style.getLayer(stopsLayerId) != null) style.removeLayer(stopsLayerId)
+                        if (style.getSource(stopsSourceId) != null) style.removeSource(stopsSourceId)
 
-                    style.addSource(GeoJsonSource(stopsSourceId, FeatureCollection.fromFeatures(stopFeatures)))
-                    style.addLayer(
-                        CircleLayer(stopsLayerId, stopsSourceId).withProperties(
-                            circleColor(Expression.get("stop_color")),
-                            circleRadius(Expression.get("stop_radius")),
-                            circleStrokeColor("#FFFFFF"),
-                            circleStrokeWidth(1.5f)
+                        style.addSource(GeoJsonSource(stopsSourceId, FeatureCollection.fromFeatures(stopFeatures)))
+                        style.addLayer(
+                            CircleLayer(stopsLayerId, stopsSourceId).withProperties(
+                                circleColor(Expression.get("stop_color")),
+                                circleRadius(Expression.get("stop_radius")),
+                                circleStrokeColor("#FFFFFF"),
+                                circleStrokeWidth(1.5f)
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -761,7 +814,7 @@ fun LineSearchScreen(
                     value = cityFilter,
                     onValueChange = { cityFilter = it },
                     modifier = Modifier.weight(1f).height(56.dp),
-                    placeholder = { Text(stringResource(R.string.ui_42aa26), fontSize = 13.sp, maxLines = 1) },
+                    placeholder = { Text(stringResource(R.string.ui_42aa26), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                     trailingIcon = {
@@ -789,7 +842,8 @@ fun LineSearchScreen(
                                 text = agencyFilter.ifBlank { "מפעיל ▾" },
                                 fontSize = 12.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (agencyFilter.isNotBlank()) {
                                 Text("✕", fontSize = 12.sp, modifier = Modifier.clickable { agencyFilter = "" })
@@ -879,9 +933,19 @@ fun LineSearchScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 TransitLineBadge(lineNumber = group.lineNumber, agencyName = group.agencyName)
-                                Text(group.agencyName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = group.agencyName,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -897,6 +961,8 @@ fun LineSearchScreen(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                         )
                                     }
@@ -906,7 +972,9 @@ fun LineSearchScreen(
                                         text = group.cityHeader,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -930,7 +998,7 @@ fun LineSearchScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                 Text(formatDirectionText(group.forwardLine, group.isUrban), fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                             }
                             Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
@@ -956,7 +1024,7 @@ fun LineSearchScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                     Text(formatDirectionText(group.backwardLine, group.isUrban), fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                                 }
                                 Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
@@ -995,12 +1063,19 @@ fun LineSearchScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         itemVerticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             TransitLineBadge(lineNumber = cardLine.lineNumber, agencyName = cardLine.agencyName)
-                            Text(cardLine.agencyName, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text(
+                                text = cardLine.agencyName,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
 
                             val topCityLabel = if (isUrbanLine || cardLine.destinationCity.isBlank()) {
                                 cardLine.originCity.ifBlank { cardLine.destinationCity }
@@ -1009,7 +1084,30 @@ fun LineSearchScreen(
                             }
 
                             if (topCityLabel.isNotBlank()) {
-                                Text("• $topCityLabel", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = "• $topCityLabel",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (cardLine.directionCode == "3") {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)
+                                ) {
+                                    Text(
+                                        text = "קו סיבובי",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -1068,6 +1166,7 @@ fun LineSearchScreen(
                         ) {
                             ctx.alternatives.forEachIndexed { idx, alt ->
                                 val selected = !isAllAlternativesMode && ctx.activeAlternativeIndex == idx
+                                val altChipText = if (alt.activeWindow.isNotBlank()) "${alt.label} (${alt.activeWindow})" else alt.label
                                 FilterChip(
                                     selected = selected,
                                     onClick = {
@@ -1081,7 +1180,13 @@ fun LineSearchScreen(
                                         selectedLine = alt.primaryLine
                                     },
                                     label = {
-                                        Text(alt.label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = altChipText,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     },
                                     shape = RoundedCornerShape(16.dp),
                                     colors = FilterChipDefaults.filterChipColors(
@@ -1102,7 +1207,13 @@ fun LineSearchScreen(
                                     selectedTripRouteId = null
                                 },
                                 label = {
-                                    Text(stringResource(R.string.ui_402b9d), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = stringResource(R.string.ui_402b9d),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 },
                                 shape = RoundedCornerShape(16.dp),
                                 colors = FilterChipDefaults.filterChipColors(
@@ -1151,7 +1262,7 @@ fun LineSearchScreen(
                                     selectedTripIdForTimeline = null
                                     selectedTripRouteId = null
                                 },
-                                label = { Text(stringResource(R.string.ui_4f8abc), fontSize = 11.sp) },
+                                label = { Text(stringResource(R.string.ui_4f8abc), fontSize = 11.sp, maxLines = 1, softWrap = false) },
                                 shape = RoundedCornerShape(14.dp)
                             )
 
@@ -1165,7 +1276,7 @@ fun LineSearchScreen(
                                         selectedTripIdForTimeline = null
                                         selectedTripRouteId = sub.routeId
                                     },
-                                    label = { Text(sub.label, fontSize = 11.sp) },
+                                    label = { Text(sub.label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
                                     shape = RoundedCornerShape(14.dp)
                                 )
                             }
@@ -1175,7 +1286,7 @@ fun LineSearchScreen(
                                     onClick = { showDifferencesDialog = true },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                 ) {
-                                    Text(stringResource(R.string.ui_e0fd56), fontSize = 11.sp)
+                                    Text(stringResource(R.string.ui_e0fd56), fontSize = 11.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -1233,9 +1344,78 @@ fun LineSearchScreen(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
+                    val boardingBorderColor = Color(0xFF2E7D32)
+                    val dropOffBorderColor = Color(0xFFC62828)
+
                     currentStops.forEachIndexed { idx, st ->
                         val isSelected = selectedStopSequenceIndex == idx
                         val stopTime = tripStopTimesMap[st.stopId] ?: ""
+
+                        val showDropOffDivider = idx < currentStops.lastIndex &&
+                            !st.pickupAllowed &&
+                            (idx == 0 || currentStops[idx - 1].pickupAllowed)
+
+                        if (showDropOffDivider) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                HorizontalDivider(
+                                    modifier = Modifier.weight(1f),
+                                    color = dropOffBorderColor.copy(alpha = 0.35f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = dropOffBorderColor.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, dropOffBorderColor.copy(alpha = 0.35f))
+                                ) {
+                                    Text(
+                                        text = "להורדה בלבד",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = dropOffBorderColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.weight(1f),
+                                    color = dropOffBorderColor.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
+
+                        val isFirstStop = idx == 0
+                        val isLastStop = idx == currentStops.lastIndex
+                        val circleBorderColor = when {
+                            isFirstStop -> boardingBorderColor
+                            isLastStop -> dropOffBorderColor
+                            !st.pickupAllowed && st.dropOffAllowed -> dropOffBorderColor
+                            st.pickupAllowed && !st.dropOffAllowed -> boardingBorderColor
+                            else -> null
+                        }
+
+                        val circleModifier = Modifier
+                            .size(26.dp)
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                CircleShape
+                            )
+                            .let { base ->
+                                if (circleBorderColor != null) {
+                                    base.border(2.dp, circleBorderColor, CircleShape)
+                                } else {
+                                    base
+                                }
+                            }
+                            .clickable {
+                                selectedStopSequenceIndex = idx
+                                userPickedStopInList = true
+                            }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1245,19 +1425,15 @@ fun LineSearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .background(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                                    .clickable {
-                                        selectedStopSequenceIndex = idx
-                                        userPickedStopInList = true
-                                    },
+                                modifier = circleModifier,
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     "${idx + 1}",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -1273,6 +1449,8 @@ fun LineSearchScreen(
                                 Text(
                                     text = stopTime,
                                     fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                                 )
@@ -1291,14 +1469,17 @@ fun LineSearchScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.ui_5de725), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         FilterChip(
                             selected = isTodayMode,
                             onClick = {
                                 isTodayMode = true
                                 selectedDayOfWeek = scheduleRepo.currentServiceDate().dayOfWeek
                             },
-                            label = { Text(stringResource(R.string.ui_71958d), fontSize = 12.sp) },
+                            label = { Text(stringResource(R.string.ui_71958d), fontSize = 12.sp, maxLines = 1, softWrap = false) },
                             shape = RoundedCornerShape(20.dp)
                         )
                         FilterChip(
@@ -1307,7 +1488,9 @@ fun LineSearchScreen(
                             label = {
                                 Text(
                                     text = if (isTodayMode) stringResource(R.string.ui_4b545f) else "${hebrewDayName(selectedDayOfWeek)} ▾",
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             },
                             shape = RoundedCornerShape(20.dp)
@@ -1367,6 +1550,8 @@ fun LineSearchScreen(
                                         text = dep.departureAt.format(timeFormatter),
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
                                         fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         fontWeight = if (isCurrentTrip) FontWeight.Bold else FontWeight.Medium,
                                         color = when {
                                             isCurrentTrip -> Color.White
@@ -1385,7 +1570,7 @@ fun LineSearchScreen(
             if (mapStorage.isMapAvailable()) {
                 var lineMapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
 
-                LaunchedEffect(lineMapInstance, currentStops) {
+                LaunchedEffect(lineMapInstance, currentStops, activeVariant?.patternId) {
                     if (lineMapInstance != null && currentStops.size >= 2) {
                         renderLineOnMap(lineMapInstance!!)
                     }
@@ -1410,7 +1595,7 @@ fun LineSearchScreen(
                             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                             shape = RoundedCornerShape(16.dp)
                         ) {
-                            Text(stringResource(R.string.ui_401142), fontSize = 11.sp)
+                            Text(stringResource(R.string.ui_401142), fontSize = 11.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
