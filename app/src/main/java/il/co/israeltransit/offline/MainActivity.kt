@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.maps.OfflineMapScreen
+import il.co.israeltransit.offline.routing.FareCalculator
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -329,6 +330,9 @@ fun TransitApp(
         }
     }
 
+    LaunchedEffect(currentScreen) {
+        FareCalculator.ensureLoaded(database)
+    }
     BackHandler(enabled = backStack.size > 1) {
         navigateBack()
     }
