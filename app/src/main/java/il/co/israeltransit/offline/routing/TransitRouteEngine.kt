@@ -12,6 +12,8 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReferenceArray
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -209,6 +211,7 @@ class TransitRouteEngine(
         val patternId: Int,
         val routeIdx: Int,
         val stopIndices: IntArray,
+        val stopFlags: ByteArray,
         val tripCount: Int,
         val startSecs: IntArray,
         val serviceIndices: IntArray,
@@ -236,6 +239,8 @@ class TransitRouteEngine(
         val stopLats: DoubleArray,
         val stopLons: DoubleArray,
         val stopCityNorms: Array<String>,
+        val stopHasAnyPickup: BooleanArray,
+        val stopHasAnyDropOff: BooleanArray,
         val stopIdToIdx: HashMap<String, Int>,
         val parentToChildIndices: HashMap<String, IntArray>,
         val cityNormToStopIndices: HashMap<String, IntArray>,
@@ -255,7 +260,7 @@ class TransitRouteEngine(
         val minDateInt: Int,
         val maxDateInt: Int
     ) {
-        private val transferCache = ConcurrentHashMap<Int, List<TransferNeighbor>>()
+        private val transferCache = AtomicReferenceArray<List<TransferNeighbor>>(stopCount)
         private val activeServiceCache = ConcurrentHashMap<LocalDate, BooleanArray>()
 
         fun resolveCanonicalCityNorm(rawCity: String): String {
@@ -278,38 +283,50 @@ class TransitRouteEngine(
         }
 
         fun getTransferNeighbors(stopIdx: Int): List<TransferNeighbor> {
-            return transferCache.getOrPut(stopIdx) {
-                val lat = stopLats[stopIdx]
-                val lon = stopLons[stopIdx]
-                if (!lat.isFinite() || !lon.isFinite()) return@getOrPut emptyList()
+            transferCache.get(stopIdx)?.let { return it }
 
-                val latIdx = (lat * 200).toInt()
-                val lonIdx = (lon * 200).toInt()
-                val candidates = mutableListOf<TransferNeighbor>()
+            val lat = stopLats[stopIdx]
+            val lon = stopLons[stopIdx]
+            if (!lat.isFinite() || !lon.isFinite()) {
+                transferCache.compareAndSet(stopIdx, null, emptyList())
+                return emptyList()
+            }
 
-                for (dLat in -1..1) {
-                    for (dLon in -1..1) {
-                        val key = ((latIdx + dLat).toLong() shl 32) or ((lonIdx + dLon).toLong() and 0xFFFFFFFFL)
-                        val cell = stopsGrid[key] ?: continue
-                        for (targetIdx in cell) {
-                            if (targetIdx == stopIdx) continue
-                            if (patternsByStop[targetIdx].isEmpty()) continue
-                            val airDist = calculateDistanceMeters(
-                                lat, lon,
-                                stopLats[targetIdx], stopLons[targetIdx]
-                            ) ?: continue
-                            if (airDist > MAX_WALK_TRANSFER_DISTANCE_METERS) continue
+            val dLatBox = MAX_WALK_TRANSFER_DISTANCE_METERS / 110500.0
+            val cosLat = cos(Math.toRadians(lat)).coerceAtLeast(0.1)
+            val dLonBox = MAX_WALK_TRANSFER_DISTANCE_METERS / (110500.0 * cosLat)
 
-                            val walkDist = airDist * WALK_URBAN_DETOUR_FACTOR
-                            val walkMins = estimateWalkingMinutes(walkDist)
-                            if (walkMins <= MAX_TRANSFER_WALK_MINUTES) {
-                                candidates.add(TransferNeighbor(targetIdx, walkDist, walkMins))
-                            }
+            val latIdx = (lat * 200).toInt()
+            val lonIdx = (lon * 200).toInt()
+            val candidates = mutableListOf<TransferNeighbor>()
+
+            for (dLat in -1..1) {
+                for (dLon in -1..1) {
+                    val key = ((latIdx + dLat).toLong() shl 32) or ((lonIdx + dLon).toLong() and 0xFFFFFFFFL)
+                    val cell = stopsGrid[key] ?: continue
+                    for (targetIdx in cell) {
+                        if (targetIdx == stopIdx) continue
+                        if (patternsByStop[targetIdx].isEmpty()) continue
+                        val tLat = stopLats[targetIdx]
+                        val tLon = stopLons[targetIdx]
+                        if (abs(lat - tLat) > dLatBox || abs(lon - tLon) > dLonBox) continue
+                        val airDist = calculateDistanceMeters(lat, lon, tLat, tLon) ?: continue
+                        if (airDist > MAX_WALK_TRANSFER_DISTANCE_METERS) continue
+
+                        val walkDist = airDist * WALK_URBAN_DETOUR_FACTOR
+                        val walkMins = estimateWalkingMinutes(walkDist)
+                        if (walkMins <= MAX_TRANSFER_WALK_MINUTES) {
+                            candidates.add(TransferNeighbor(targetIdx, walkDist, walkMins))
                         }
                     }
                 }
-                candidates.sortedWith(compareBy<TransferNeighbor> { it.walkMinutes }.thenBy { it.distanceMeters }).take(8)
             }
+
+            val sorted = candidates
+                .sortedWith(compareBy<TransferNeighbor> { it.walkMinutes }.thenBy { it.distanceMeters })
+                .take(8)
+            transferCache.compareAndSet(stopIdx, null, sorted)
+            return transferCache.get(stopIdx) ?: sorted
         }
 
         fun getActiveServicesFor(date: LocalDate): BooleanArray {
@@ -449,6 +466,7 @@ class TransitRouteEngine(
     private fun loadNetworkFromDatabase(db: SQLiteDatabase): TransitNetwork {
         var hasParentStation = false
         var hasStopDesc = false
+        var hasStopFlags = false
         try {
             db.rawQuery("PRAGMA table_info(stops)", null).use { cursor ->
                 val nameCol = cursor.getColumnIndex("name")
@@ -457,6 +475,17 @@ class TransitRouteEngine(
                         when (cursor.getString(nameCol)) {
                             "parent_station" -> hasParentStation = true
                             "stop_desc" -> hasStopDesc = true
+                        }
+                    }
+                }
+            }
+            db.rawQuery("PRAGMA table_info(route_pattern_stops)", null).use { cursor ->
+                val nameCol = cursor.getColumnIndex("name")
+                if (nameCol >= 0) {
+                    while (cursor.moveToNext()) {
+                        if (cursor.getString(nameCol) == "flags") {
+                            hasStopFlags = true
+                            break
                         }
                     }
                 }
@@ -657,6 +686,7 @@ class TransitRouteEngine(
 
         val maxPatternId = queryMaxInt(db, "SELECT COALESCE(MAX(pattern_id), 0) FROM route_patterns")
         val patternStopLists = Array<IntArray?>(maxPatternId + 1) { null }
+        val patternFlagsLists = Array<ByteArray?>(maxPatternId + 1) { null }
         val patternStopPos = IntArray(maxPatternId + 1)
 
         db.rawQuery(
@@ -668,23 +698,28 @@ class TransitRouteEngine(
                 val sc = cursor.getInt(1)
                 if (pId in patternStopLists.indices && sc > 0) {
                     patternStopLists[pId] = IntArray(sc)
+                    patternFlagsLists[pId] = ByteArray(sc) { 3.toByte() }
                 }
             }
         }
 
         val stopToPatternLists = Array(stopCount) { mutableListOf<Int>() }
+        val flagsSql = if (hasStopFlags) "COALESCE(flags, 3)" else "3"
         db.rawQuery(
-            "SELECT pattern_id, stop_idx FROM route_pattern_stops ORDER BY pattern_id, stop_sequence",
+            "SELECT pattern_id, stop_idx, $flagsSql FROM route_pattern_stops ORDER BY pattern_id, stop_sequence",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val pId = cursor.getInt(0)
                 val sIdx = cursor.getInt(1)
+                val flagByte = (if (cursor.isNull(2)) 3 else cursor.getInt(2)).toByte()
                 if (pId !in patternStopLists.indices || sIdx !in 0 until stopCount) continue
                 val arr = patternStopLists[pId] ?: continue
+                val flagsArr = patternFlagsLists[pId] ?: continue
                 val pos = patternStopPos[pId]
                 if (pos < arr.size) {
                     arr[pos] = sIdx
+                    flagsArr[pos] = flagByte
                     patternStopPos[pId] = pos + 1
                     val list = stopToPatternLists[sIdx]
                     if (list.isEmpty() || list.last() != pId) {
@@ -710,6 +745,7 @@ class TransitRouteEngine(
                 val blob = cursor.getBlob(3) ?: continue
                 if (pId !in patterns.indices) continue
                 val stopArr = patternStopLists[pId] ?: continue
+                val flagsArr = patternFlagsLists[pId] ?: continue
                 if (patternStopPos[pId] < 2) continue
 
                 val sched = TransitV6Codec.decodeSchedule(tripCount, blob)
@@ -728,6 +764,7 @@ class TransitRouteEngine(
                     patternId = pId,
                     routeIdx = rIdx,
                     stopIndices = stopArr,
+                    stopFlags = flagsArr,
                     tripCount = tripCount,
                     startSecs = sched.startSecs,
                     serviceIndices = sched.serviceIndices,
@@ -736,6 +773,20 @@ class TransitRouteEngine(
                     minArrOffsetSec = patMinArr,
                     maxDepOffsetSec = patMaxDep
                 )
+            }
+        }
+
+        val stopHasAnyPickup = BooleanArray(stopCount)
+        val stopHasAnyDropOff = BooleanArray(stopCount)
+        for (p in patterns) {
+            if (p == null) continue
+            val stopsArr = p.stopIndices
+            val flagsArr = p.stopFlags
+            for (seq in stopsArr.indices) {
+                val sIdx = stopsArr[seq]
+                val fl = flagsArr[seq].toInt()
+                if ((fl and 1) != 0) stopHasAnyPickup[sIdx] = true
+                if ((fl and 2) != 0) stopHasAnyDropOff[sIdx] = true
             }
         }
 
@@ -763,6 +814,8 @@ class TransitRouteEngine(
             stopLats = stopLats,
             stopLons = stopLons,
             stopCityNorms = stopCityNorms,
+            stopHasAnyPickup = stopHasAnyPickup,
+            stopHasAnyDropOff = stopHasAnyDropOff,
             stopIdToIdx = stopIdToIdx,
             parentToChildIndices = parentToChildIndices,
             cityNormToStopIndices = cityNormToStopIndices,
@@ -821,7 +874,9 @@ class TransitRouteEngine(
         latitude: Double,
         longitude: Double,
         maxDistanceMeters: Double,
-        maxCount: Int
+        maxCount: Int,
+        requirePickup: Boolean = false,
+        requireDropOff: Boolean = false
     ): List<NearbyStop> {
         val latIdx = (latitude * 200).toInt()
         val lonIdx = (longitude * 200).toInt()
@@ -835,6 +890,8 @@ class TransitRouteEngine(
 
                 for (stopIdx in cell) {
                     if (network.patternsByStop[stopIdx].isEmpty()) continue
+                    if (requirePickup && !network.stopHasAnyPickup[stopIdx]) continue
+                    if (requireDropOff && !network.stopHasAnyDropOff[stopIdx]) continue
                     val sLat = network.stopLats[stopIdx]
                     val sLon = network.stopLons[stopIdx]
                     val dist = calculateDistanceMeters(latitude, longitude, sLat, sLon) ?: continue
@@ -1213,7 +1270,8 @@ class TransitRouteEngine(
                     origin.latitude,
                     origin.longitude,
                     origin.maxWalkMeters,
-                    MAX_ENDPOINT_CANDIDATES
+                    MAX_ENDPOINT_CANDIDATES,
+                    requirePickup = true
                 )
                 if (nearbyOrigin.size < 3) {
                     nearbyOrigin = findStopsNearCoordinate(
@@ -1221,7 +1279,8 @@ class TransitRouteEngine(
                         origin.latitude,
                         origin.longitude,
                         maxOf(origin.maxWalkMeters, FALLBACK_ENDPOINT_WALK_METERS),
-                        MAX_ENDPOINT_CANDIDATES
+                        MAX_ENDPOINT_CANDIDATES,
+                        requirePickup = true
                     )
                 }
                 if (nearbyOrigin.isEmpty()) {
@@ -1230,12 +1289,18 @@ class TransitRouteEngine(
                         origin.latitude,
                         origin.longitude,
                         EXTENDED_ENDPOINT_WALK_METERS,
-                        6
+                        6,
+                        requirePickup = true
                     )
                 }
                 if (nearbyOrigin.isEmpty()) {
                     if (walkOnlyCandidate != null) {
-                        val refinedWalk = refineJourneysWithGraphHopper(listOf(walkOnlyCandidate), null, isCancelled)
+                        val refinedWalk = refineJourneysWithGraphHopper(
+                            journeys = listOf(walkOnlyCandidate),
+                            maxTransferWaitSec = null,
+                            maxResults = 1,
+                            isCancelled = isCancelled
+                        )
                         return SearchResult(refinedWalk.ifEmpty { listOf(walkOnlyCandidate) })
                     }
                     return SearchResult(emptyList(), "לא נמצאו תחנות תחבורה ציבורית בקרבת כתובת המוצא.")
@@ -1268,7 +1333,8 @@ class TransitRouteEngine(
                     destination.latitude,
                     destination.longitude,
                     destination.maxWalkMeters,
-                    MAX_ENDPOINT_CANDIDATES
+                    MAX_ENDPOINT_CANDIDATES,
+                    requireDropOff = true
                 )
                 if (nearbyDest.size < 3) {
                     nearbyDest = findStopsNearCoordinate(
@@ -1276,7 +1342,8 @@ class TransitRouteEngine(
                         destination.latitude,
                         destination.longitude,
                         maxOf(destination.maxWalkMeters, FALLBACK_ENDPOINT_WALK_METERS),
-                        MAX_ENDPOINT_CANDIDATES
+                        MAX_ENDPOINT_CANDIDATES,
+                        requireDropOff = true
                     )
                 }
                 if (nearbyDest.isEmpty()) {
@@ -1285,12 +1352,18 @@ class TransitRouteEngine(
                         destination.latitude,
                         destination.longitude,
                         EXTENDED_ENDPOINT_WALK_METERS,
-                        6
+                        6,
+                        requireDropOff = true
                     )
                 }
                 if (nearbyDest.isEmpty()) {
                     if (walkOnlyCandidate != null) {
-                        val refinedWalk = refineJourneysWithGraphHopper(listOf(walkOnlyCandidate), null, isCancelled)
+                        val refinedWalk = refineJourneysWithGraphHopper(
+                            journeys = listOf(walkOnlyCandidate),
+                            maxTransferWaitSec = null,
+                            maxResults = 1,
+                            isCancelled = isCancelled
+                        )
                         return SearchResult(refinedWalk.ifEmpty { listOf(walkOnlyCandidate) })
                     }
                     return SearchResult(emptyList(), "לא נמצאו תחנות תחבורה ציבורית בקרבת כתובת היעד.")
@@ -1321,6 +1394,7 @@ class TransitRouteEngine(
                         val destLat = network.stopLats[targetIdx]
                         val destLon = network.stopLons[targetIdx]
                         for (neighbor in network.getTransferNeighbors(targetIdx)) {
+                            if (!network.stopHasAnyDropOff[neighbor.stopIdx]) continue
                             if (neighbor.stopIdx !in destinationTargets) {
                                 if (blockedTransferCityNorm.isNotEmpty() &&
                                     network.stopCityNorms[neighbor.stopIdx] == blockedTransferCityNorm
@@ -1457,13 +1531,17 @@ class TransitRouteEngine(
             val pattern = network.patterns[pId] ?: continue
             if (busOnly && network.routeIsRail[pattern.routeIdx]) continue
             val stopsInPat = pattern.stopIndices
+            val flagsInPat = pattern.stopFlags
             var firstA = -1
             var firstBAfterA = -1
             for (seq in stopsInPat.indices) {
                 val sIdx = stopsInPat[seq]
-                if (firstA < 0 && isStopInA[sIdx]) {
-                    firstA = seq
-                } else if (firstA >= 0 && isStopInB[sIdx]) {
+                val flags = flagsInPat[seq].toInt()
+                if (firstA < 0) {
+                    if (isStopInA[sIdx] && (flags and 1) != 0) {
+                        firstA = seq
+                    }
+                } else if (isStopInB[sIdx] && (flags and 2) != 0) {
                     firstBAfterA = seq
                     break
                 }
@@ -1702,11 +1780,12 @@ class TransitRouteEngine(
         val rawCandidates = ArrayList<Journey>(maxResults * 4)
         val seenKeys = HashSet<String>()
         val excludedFirstLegRoutes = HashSet<String>()
+        val baseMidnight = baseDate.atStartOfDay()
 
         fun addWaveResults(journeys: List<Journey>): Int {
             var earliestDepSec = Int.MAX_VALUE
             for (journey in journeys) {
-                val depSec = Duration.between(baseDate.atStartOfDay(), journey.departureAt).seconds.toInt()
+                val depSec = Duration.between(baseMidnight, journey.departureAt).seconds.toInt()
                 if (depSec < earliestDepSec) earliestDepSec = depSec
                 val key = if (dedupeByTrip) {
                     journey.legs.joinToString("|") { "${it.tripId}@${it.departureAt}" }
@@ -1720,8 +1799,9 @@ class TransitRouteEngine(
             return earliestDepSec
         }
 
-        // גל 0 ראשי מזמן הבסיס
-        val wave0 = runSingleRaptorWave(
+        // גל 0 ראשי מזמן הבסיס (חלון עלייה ראשוני של 4 שעות עם הרחבה אוטומטית ל-12 שעות בעת הצורך)
+        val round1WindowSec = baseDepSec + (4 * 3600)
+        var wave0 = runSingleRaptorWave(
             network = network,
             baseDate = baseDate,
             baseDepSec = baseDepSec,
@@ -1738,12 +1818,49 @@ class TransitRouteEngine(
             preferTrain = preferTrain,
             blockedTransferCityNorm = blockedTransferCityNorm,
             allowedTransferCityNorm = allowedTransferCityNorm,
+            round1MaxBoardSec = round1WindowSec,
             isCancelled = isCancelled
         )
         if (isCancelled()) return SearchResult(emptyList())
+
+        var wave0EarliestArrSec = wave0.minOfOrNull {
+            Duration.between(baseMidnight, it.arrivalAt).seconds.toInt()
+        } ?: INF_SEC
+
+        if (wave0.isEmpty() || wave0EarliestArrSec + 2700 > round1WindowSec) {
+            wave0 = runSingleRaptorWave(
+                network = network,
+                baseDate = baseDate,
+                baseDepSec = baseDepSec,
+                waveShiftSec = 0,
+                dayOffsets = dayOffsets,
+                activeServicesByOffset = activeServicesByOffset,
+                initialSeeds = initialSeeds,
+                destinationTargets = destinationTargets,
+                maxTransfers = maxTransfers,
+                transferBufferSec = transferBufferSec,
+                maxTransferWaitSec = maxTransferWaitSec,
+                allowWalkingTransfers = allowWalkingTransfers,
+                busOnly = busOnly,
+                preferTrain = preferTrain,
+                blockedTransferCityNorm = blockedTransferCityNorm,
+                allowedTransferCityNorm = allowedTransferCityNorm,
+                isCancelled = isCancelled
+            )
+            if (isCancelled()) return SearchResult(emptyList())
+            wave0EarliestArrSec = wave0.minOfOrNull {
+                Duration.between(baseMidnight, it.arrivalAt).seconds.toInt()
+            } ?: INF_SEC
+        }
+
         var earliestJourneyDepSec = addWaveResults(wave0)
 
-        // גלי גיוון: חיפוש קווים חלופיים/ישירים שיוצאים סמוך לזמן הבסיס בלי שיידרסו ע"י המנצח של גל 0
+        val divMaxEndSec = if (wave0EarliestArrSec < INF_SEC) {
+            val dur = (wave0EarliestArrSec - baseDepSec).coerceAtLeast(1800)
+            wave0EarliestArrSec + maxOf(3600, dur / 2)
+        } else null
+
+        // גלי גיוון חסומים לפי זמן ההגעה הטוב ביותר של גל 0
         for (divRound in 0 until 2) {
             if (isCancelled()) return SearchResult(emptyList())
             val firstRoutes = rawCandidates.mapNotNull { it.legs.firstOrNull()?.routeId }
@@ -1768,9 +1885,12 @@ class TransitRouteEngine(
                 blockedTransferCityNorm = blockedTransferCityNorm,
                 allowedTransferCityNorm = allowedTransferCityNorm,
                 excludedFirstLegRouteIds = excludedFirstLegRoutes,
+                round1MaxBoardSec = if (divMaxEndSec != null) minOf(round1WindowSec, divMaxEndSec) else null,
+                externalMaxEndSec = divMaxEndSec,
                 isCancelled = isCancelled
             )
             if (isCancelled()) return SearchResult(emptyList())
+            if (divWave.isEmpty()) break
             val divEarliest = addWaveResults(divWave)
             if (divEarliest < earliestJourneyDepSec) earliestJourneyDepSec = divEarliest
         }
@@ -1779,12 +1899,12 @@ class TransitRouteEngine(
             (earliestJourneyDepSec - baseDepSec + 60).coerceAtLeast(60)
         } else 0
 
-        val targetCandidateGoal = maxOf(maxResults * 2, 8)
+        val maxEndAbsoluteSec = baseDepSec + (MAX_JOURNEY_MINUTES * 60L).toInt()
         val maxTimeWaves = if (maxResults > 1) 4 else 0
         for (wave in 0 until maxTimeWaves) {
             if (isCancelled()) return SearchResult(emptyList())
             if (waveShiftSec <= 0) break
-            if (rawCandidates.size >= targetCandidateGoal) {
+            if (rawCandidates.size >= maxResults + 2) {
                 val quickPrunedCount = filterAndPruneJourneys(
                     candidates = rawCandidates,
                     directEndpointsAirDist = directEndpointsAirDist,
@@ -1793,7 +1913,8 @@ class TransitRouteEngine(
                 if (quickPrunedCount >= maxResults) break
             }
 
-            val waveJourneys = runSingleRaptorWave(
+            val waveBoardWindowSec = baseDepSec + waveShiftSec + (4 * 3600)
+            var waveJourneys = runSingleRaptorWave(
                 network = network,
                 baseDate = baseDate,
                 baseDepSec = baseDepSec,
@@ -1810,9 +1931,33 @@ class TransitRouteEngine(
                 preferTrain = preferTrain,
                 blockedTransferCityNorm = blockedTransferCityNorm,
                 allowedTransferCityNorm = allowedTransferCityNorm,
+                round1MaxBoardSec = waveBoardWindowSec,
                 isCancelled = isCancelled
             )
             if (isCancelled()) return SearchResult(emptyList())
+
+            if (waveJourneys.isEmpty() && waveBoardWindowSec < maxEndAbsoluteSec) {
+                waveJourneys = runSingleRaptorWave(
+                    network = network,
+                    baseDate = baseDate,
+                    baseDepSec = baseDepSec,
+                    waveShiftSec = waveShiftSec,
+                    dayOffsets = dayOffsets,
+                    activeServicesByOffset = activeServicesByOffset,
+                    initialSeeds = initialSeeds,
+                    destinationTargets = destinationTargets,
+                    maxTransfers = maxTransfers,
+                    transferBufferSec = transferBufferSec,
+                    maxTransferWaitSec = maxTransferWaitSec,
+                    allowWalkingTransfers = allowWalkingTransfers,
+                    busOnly = busOnly,
+                    preferTrain = preferTrain,
+                    blockedTransferCityNorm = blockedTransferCityNorm,
+                    allowedTransferCityNorm = allowedTransferCityNorm,
+                    isCancelled = isCancelled
+                )
+                if (isCancelled()) return SearchResult(emptyList())
+            }
 
             if (waveJourneys.isEmpty()) break
             val minDepInWave = addWaveResults(waveJourneys)
@@ -1840,6 +1985,10 @@ class TransitRouteEngine(
         val refinedCandidates = refineJourneysWithGraphHopper(
             journeys = candidatesWithWalkOnly,
             maxTransferWaitSec = maxTransferWaitSec,
+            maxResults = maxResults,
+            routeSortPreference = routeSortPreference,
+            preferTrain = preferTrain,
+            isArriveBy = false,
             isCancelled = isCancelled
         )
         if (isCancelled()) return SearchResult(emptyList())
@@ -1889,6 +2038,7 @@ class TransitRouteEngine(
         val preferTrain = transitModePreference == TransitModePreference.PREFER_TRAIN
 
         val baseDate = targetArrivalTime.toLocalDate()
+        val baseMidnight = baseDate.atStartOfDay()
         val targetArrSec = targetArrivalTime.toLocalTime().toSecondOfDay()
         val dayOffsets = intArrayOf(-1, 0, 1)
         val activeServicesByOffset = Array(dayOffsets.size) { i ->
@@ -1903,7 +2053,9 @@ class TransitRouteEngine(
 
         for (wave in 0 until maxWaves) {
             if (isCancelled()) return SearchResult(emptyList())
-            val waveJourneys = runSingleArriveByWave(
+            val effectiveTarget = targetArrSec - waveShiftSec
+            val round1WindowFloor = effectiveTarget - (4 * 3600)
+            var waveJourneys = runSingleArriveByWave(
                 network = network,
                 baseDate = baseDate,
                 targetArrSec = targetArrSec,
@@ -1920,16 +2072,66 @@ class TransitRouteEngine(
                 preferTrain = preferTrain,
                 blockedTransferCityNorm = blockedTransferCityNorm,
                 allowedTransferCityNorm = allowedTransferCityNorm,
+                round1MinAlightSec = round1WindowFloor,
                 isCancelled = isCancelled
             )
             if (isCancelled()) return SearchResult(emptyList())
+
+            if (wave == 0) {
+                val latestDepSec = waveJourneys.maxOfOrNull {
+                    Duration.between(baseMidnight, it.departureAt).seconds.toInt()
+                } ?: NEG_INF_SEC
+                if (waveJourneys.isEmpty() || latestDepSec - 2700 < round1WindowFloor) {
+                    waveJourneys = runSingleArriveByWave(
+                        network = network,
+                        baseDate = baseDate,
+                        targetArrSec = targetArrSec,
+                        waveShiftSec = waveShiftSec,
+                        dayOffsets = dayOffsets,
+                        activeServicesByOffset = activeServicesByOffset,
+                        initialWalks = initialWalks,
+                        destinationTargets = destinationTargets,
+                        maxTransfers = maxTransfers,
+                        transferBufferSec = transferBufferSec,
+                        maxTransferWaitSec = maxTransferWaitSec,
+                        allowWalkingTransfers = allowWalkingTransfers,
+                        busOnly = busOnly,
+                        preferTrain = preferTrain,
+                        blockedTransferCityNorm = blockedTransferCityNorm,
+                        allowedTransferCityNorm = allowedTransferCityNorm,
+                        isCancelled = isCancelled
+                    )
+                    if (isCancelled()) return SearchResult(emptyList())
+                }
+            } else if (waveJourneys.isEmpty() && round1WindowFloor > effectiveTarget - (MAX_JOURNEY_MINUTES * 60L).toInt()) {
+                waveJourneys = runSingleArriveByWave(
+                    network = network,
+                    baseDate = baseDate,
+                    targetArrSec = targetArrSec,
+                    waveShiftSec = waveShiftSec,
+                    dayOffsets = dayOffsets,
+                    activeServicesByOffset = activeServicesByOffset,
+                    initialWalks = initialWalks,
+                    destinationTargets = destinationTargets,
+                    maxTransfers = maxTransfers,
+                    transferBufferSec = transferBufferSec,
+                    maxTransferWaitSec = maxTransferWaitSec,
+                    allowWalkingTransfers = allowWalkingTransfers,
+                    busOnly = busOnly,
+                    preferTrain = preferTrain,
+                    blockedTransferCityNorm = blockedTransferCityNorm,
+                    allowedTransferCityNorm = allowedTransferCityNorm,
+                    isCancelled = isCancelled
+                )
+                if (isCancelled()) return SearchResult(emptyList())
+            }
 
             if (waveJourneys.isEmpty()) break
 
             var latestLastLegArrSec = Int.MIN_VALUE
             var addedThisWave = 0
             for (journey in waveJourneys) {
-                val arrSec = Duration.between(baseDate.atStartOfDay(), journey.arrivalAt).seconds.toInt()
+                val arrSec = Duration.between(baseMidnight, journey.arrivalAt).seconds.toInt()
                 if (arrSec > latestLastLegArrSec) {
                     latestLastLegArrSec = arrSec
                 }
@@ -1944,7 +2146,15 @@ class TransitRouteEngine(
                 }
             }
 
-            if (rawCandidates.size >= maxResults * 2 || latestLastLegArrSec == Int.MIN_VALUE) break
+            if (rawCandidates.size >= maxResults + 2) {
+                val quickPrunedCount = filterAndPruneJourneys(
+                    candidates = rawCandidates,
+                    directEndpointsAirDist = directEndpointsAirDist,
+                    isArriveBy = true
+                ).size
+                if (quickPrunedCount >= maxResults) break
+            }
+            if (latestLastLegArrSec == Int.MIN_VALUE) break
             val nextShift = (targetArrSec - latestLastLegArrSec) + 60
             if (nextShift <= waveShiftSec || (addedThisWave == 0 && wave > 0)) break
             waveShiftSec = nextShift
@@ -1965,7 +2175,15 @@ class TransitRouteEngine(
         }
 
         if (candidatesWithWalkOnly.isNotEmpty()) {
-            val refined = refineJourneysWithGraphHopper(candidatesWithWalkOnly, maxTransferWaitSec, isCancelled)
+            val refined = refineJourneysWithGraphHopper(
+                journeys = candidatesWithWalkOnly,
+                maxTransferWaitSec = maxTransferWaitSec,
+                maxResults = maxResults,
+                routeSortPreference = routeSortPreference,
+                preferTrain = preferTrain,
+                isArriveBy = true,
+                isCancelled = isCancelled
+            )
             if (isCancelled()) return SearchResult(emptyList())
             if (refined.isNotEmpty()) {
                 val ranked = rankJourneysByPreference(
@@ -2021,18 +2239,37 @@ class TransitRouteEngine(
     }
 
     /**
-     * עידון מסלולי ההליכה (הליכה למוצא, החלפות והליכה ליעד) בעזרת GraphHopper רק על המועמדים הסופיים.
+     * עידון מסלולי ההליכה (הליכה למוצא, החלפות והליכה ליעד) בעזרת GraphHopper על המועמדים המובילים.
      */
     private fun refineJourneysWithGraphHopper(
         journeys: List<Journey>,
         maxTransferWaitSec: Int?,
+        maxResults: Int = journeys.size,
+        routeSortPreference: RouteSortPreference = RouteSortPreference.DEFAULT,
+        preferTrain: Boolean = false,
+        isArriveBy: Boolean = false,
         isCancelled: () -> Boolean = { false }
     ): List<Journey> {
         val router = walkingRouter ?: return journeys
         if (!router.isAvailable() || journeys.isEmpty()) return journeys
 
+        val ordered = if (journeys.size > maxResults * 2 + 2) {
+            rankJourneysByPreference(
+                journeys = journeys,
+                preference = routeSortPreference,
+                preferTrain = preferTrain,
+                isArriveBy = isArriveBy,
+                maxResults = journeys.size
+            )
+        } else {
+            journeys
+        }
+
+        val minRefineCheck = minOf(ordered.size, maxResults * 2 + 2)
+        val stopRefineGoal = maxResults + 3
+
         val walkCache = HashMap<String, Pair<Double, Long>?>()
-        val result = ArrayList<Journey>(journeys.size)
+        val result = ArrayList<Journey>(minOf(ordered.size, stopRefineGoal + 2))
 
         fun lookupRealWalk(
             cacheKey: String,
@@ -2051,9 +2288,11 @@ class TransitRouteEngine(
             }
         }
 
-        for (journey in journeys) {
+        for (idx in ordered.indices) {
             if (isCancelled()) return emptyList()
+            if (idx >= minRefineCheck && result.size >= stopRefineGoal) break
 
+            val journey = ordered[idx]
             var updatedInitial = journey.initialWalk
             var updatedFinal = journey.finalWalk
             val updatedTransfers = LinkedHashMap<Int, TransferWalk>(journey.transferWalks.size)
@@ -2075,7 +2314,7 @@ class TransitRouteEngine(
                 }
             }
 
-            for ((idx, tw) in journey.transferWalks) {
+            for ((trIdx, tw) in journey.transferWalks) {
                 val real = lookupRealWalk(
                     "tr:${tw.fromStopId}>${tw.toStopId}",
                     tw.fromLat,
@@ -2085,9 +2324,9 @@ class TransitRouteEngine(
                 )
                 if (real != null) {
                     val (realDist, realMins) = real
-                    if (idx < journey.legs.lastIndex) {
-                        val legA = journey.legs[idx]
-                        val legB = journey.legs[idx + 1]
+                    if (trIdx < journey.legs.lastIndex) {
+                        val legA = journey.legs[trIdx]
+                        val legB = journey.legs[trIdx + 1]
                         val gapMinutes = Duration.between(legA.arrivalAt, legB.departureAt).toMinutes()
                         if (realMins > gapMinutes) {
                             valid = false
@@ -2098,9 +2337,9 @@ class TransitRouteEngine(
                             break
                         }
                     }
-                    updatedTransfers[idx] = tw.copy(distanceMeters = realDist, walkMinutes = realMins)
+                    updatedTransfers[trIdx] = tw.copy(distanceMeters = realDist, walkMinutes = realMins)
                 } else {
-                    updatedTransfers[idx] = tw
+                    updatedTransfers[trIdx] = tw
                 }
             }
 
@@ -2443,34 +2682,97 @@ class TransitRouteEngine(
         blockedTransferCityNorm: String = "",
         allowedTransferCityNorm: String = "",
         excludedFirstLegRouteIds: Set<String> = emptySet(),
+        round1MaxBoardSec: Int? = null,
+        externalMaxEndSec: Int? = null,
         isCancelled: () -> Boolean = { false }
     ): List<Journey> {
         val stopCount = network.stopCount
-        val maxEndSec = baseDepSec + (MAX_JOURNEY_MINUTES * 60L).toInt()
+        val maxEndSec = minOf(
+            baseDepSec + (MAX_JOURNEY_MINUTES * 60L).toInt(),
+            externalMaxEndSec ?: INF_SEC
+        )
 
-        var prevArr = IntArray(stopCount) { INF_SEC }
-        var prevLabels = arrayOfNulls<RaptorStep>(stopCount)
+        val arrBuf0 = IntArray(stopCount) { INF_SEC }
+        val arrBuf1 = IntArray(stopCount) { INF_SEC }
+        val arrBuf2 = IntArray(stopCount) { INF_SEC }
+        val lblBuf0 = arrayOfNulls<RaptorStep>(stopCount)
+        val lblBuf1 = arrayOfNulls<RaptorStep>(stopCount)
+        val lblBuf2 = arrayOfNulls<RaptorStep>(stopCount)
+        val mkBuf0 = BooleanArray(stopCount)
+        val mkBuf1 = BooleanArray(stopCount)
+        val mkBuf2 = BooleanArray(stopCount)
+        val listBuf0 = IntArray(stopCount)
+        val listBuf1 = IntArray(stopCount)
+        val listBuf2 = IntArray(stopCount)
+
+        var prevArr = arrBuf0
+        var prevLabels = lblBuf0
+        var markedStops = mkBuf0
+        var markedList = listBuf0
+        var markedCount = 0
+
+        var curArr = arrBuf1
+        var curLabels = lblBuf1
+        var nextMarked = mkBuf1
+        var nextMarkedList = listBuf1
+
+        var nextRoundArr = arrBuf2
+        var nextRoundLabels = lblBuf2
+        var nextRoundMarked = mkBuf2
+        var nextRoundList = listBuf2
+
         val bestOverallArr = IntArray(stopCount) { INF_SEC }
 
-        var prevRailArr = if (preferTrain) IntArray(stopCount) { INF_SEC } else null
-        var prevRailLabels = if (preferTrain) arrayOfNulls<RaptorStep>(stopCount) else null
+        val railArrBuf0 = if (preferTrain) IntArray(stopCount) { INF_SEC } else null
+        val railArrBuf1 = if (preferTrain) IntArray(stopCount) { INF_SEC } else null
+        val railArrBuf2 = if (preferTrain) IntArray(stopCount) { INF_SEC } else null
+        val railLblBuf0 = if (preferTrain) arrayOfNulls<RaptorStep>(stopCount) else null
+        val railLblBuf1 = if (preferTrain) arrayOfNulls<RaptorStep>(stopCount) else null
+        val railLblBuf2 = if (preferTrain) arrayOfNulls<RaptorStep>(stopCount) else null
+        val railMkBuf0 = if (preferTrain) BooleanArray(stopCount) else null
+        val railMkBuf1 = if (preferTrain) BooleanArray(stopCount) else null
+        val railMkBuf2 = if (preferTrain) BooleanArray(stopCount) else null
+        val railListBuf0 = if (preferTrain) IntArray(stopCount) else null
+        val railListBuf1 = if (preferTrain) IntArray(stopCount) else null
+        val railListBuf2 = if (preferTrain) IntArray(stopCount) else null
+
+        var prevRailArr = railArrBuf0
+        var prevRailLabels = railLblBuf0
+        var markedRailStops = railMkBuf0
+        var markedRailList = railListBuf0
+        var markedRailCount = 0
+
+        var curRailArr = railArrBuf1
+        var curRailLabels = railLblBuf1
+        var nextMarkedRail = railMkBuf1
+        var nextMarkedRailList = railListBuf1
+
+        var nextRoundRailArr = railArrBuf2
+        var nextRoundRailLabels = railLblBuf2
+        var nextRoundRailMarked = railMkBuf2
+        var nextRoundRailList = railListBuf2
+
         val bestRailArr = if (preferTrain) IntArray(stopCount) { INF_SEC } else null
 
         val initialWalksByStop = HashMap<Int, InitialWalk>()
-        var markedStops = BooleanArray(stopCount)
-        var markedRailStops = if (preferTrain) BooleanArray(stopCount) else null
+        var minSeedReady = INF_SEC
 
         for ((stopIdx, seed) in initialSeeds) {
             val (readySec, initWalk) = seed
             val effectiveReady = readySec + waveShiftSec
             if (effectiveReady > maxEndSec) continue
+            if (effectiveReady < minSeedReady) minSeedReady = effectiveReady
             prevArr[stopIdx] = effectiveReady
             bestOverallArr[stopIdx] = effectiveReady
-            markedStops[stopIdx] = true
+            if (!markedStops[stopIdx]) {
+                markedStops[stopIdx] = true
+                markedList[markedCount++] = stopIdx
+            }
             if (initWalk != null) {
                 initialWalksByStop[stopIdx] = initWalk
             }
         }
+        if (markedCount == 0 || minSeedReady == INF_SEC) return emptyList()
 
         val destStopList = destinationTargets.keys.toIntArray()
         val destStopSet = HashSet<Int>(destStopList.size * 2).apply {
@@ -2482,27 +2784,37 @@ class TransitRouteEngine(
         val activePatternMark = BooleanArray(network.patterns.size)
         val activePatternsQueue = IntArray(network.patterns.size)
 
+        val dayCount = dayOffsets.size
+        val patternCount = network.patterns.size
+        val patFirstTrip = IntArray(patternCount * dayCount) { -2 }
+        val patLastTrip = IntArray(patternCount * dayCount)
+
         for (round in 1..(maxTransfers + 1)) {
             if (isCancelled()) return emptyList()
 
-            val curArr = IntArray(stopCount) { INF_SEC }
-            val curLabels = arrayOfNulls<RaptorStep>(stopCount)
-            val nextMarked = BooleanArray(stopCount)
-
-            val curRailArr = if (preferTrain) IntArray(stopCount) { INF_SEC } else null
-            val curRailLabels = if (preferTrain) arrayOfNulls<RaptorStep>(stopCount) else null
-            val nextMarkedRail = if (preferTrain) BooleanArray(stopCount) else null
+            var nextMarkedCount = 0
+            var nextMarkedRailCount = 0
 
             var activePatternCount = 0
-            for (sIdx in 0 until stopCount) {
-                val isNorm = markedStops[sIdx]
-                val isRailM = markedRailStops != null && markedRailStops[sIdx]
-                if (!isNorm && !isRailM) continue
+            for (i in 0 until markedCount) {
+                val sIdx = markedList[i]
                 val pats = network.patternsByStop[sIdx]
                 for (pId in pats) {
                     if (!activePatternMark[pId]) {
                         activePatternMark[pId] = true
                         activePatternsQueue[activePatternCount++] = pId
+                    }
+                }
+            }
+            if (markedRailList != null) {
+                for (i in 0 until markedRailCount) {
+                    val sIdx = markedRailList[i]
+                    val pats = network.patternsByStop[sIdx]
+                    for (pId in pats) {
+                        if (!activePatternMark[pId]) {
+                            activePatternMark[pId] = true
+                            activePatternsQueue[activePatternCount++] = pId
+                        }
                     }
                 }
             }
@@ -2529,13 +2841,38 @@ class TransitRouteEngine(
                 }
 
                 val stopsInPat = pattern.stopIndices
+                val flagsInPat = pattern.stopFlags
                 val patLen = stopsInPat.size
                 if (patLen < 2 || pattern.tripCount == 0) continue
 
-                for (dIdx in dayOffsets.indices) {
+                for (dIdx in 0 until dayCount) {
                     val dayOffset = dayOffsets[dIdx]
                     val dayOffsetSec = dayOffset * 86400
                     val activeServices = activeServicesByOffset[dIdx]
+
+                    val slot = patternId * dayCount + dIdx
+                    var firstActive = patFirstTrip[slot]
+                    if (firstActive == -2) {
+                        val minStartForPat = minSeedReady - dayOffsetSec - pattern.maxDepOffsetSec
+                        val maxStartForPat = maxEndSec - dayOffsetSec - minOf(0, pattern.minArrOffsetSec)
+                        val lo = lowerBoundStartIndex(pattern.startSecs, pattern.tripCount, minStartForPat)
+                        val hi = upperBoundStartIndex(pattern.startSecs, lo, maxStartForPat)
+                        var foundFirst = -1
+                        var foundLast = -1
+                        for (t in lo..hi) {
+                            val sIdx = pattern.serviceIndices[t]
+                            if (sIdx in activeServices.indices && activeServices[sIdx]) {
+                                if (foundFirst < 0) foundFirst = t
+                                foundLast = t
+                            }
+                        }
+                        patFirstTrip[slot] = foundFirst
+                        patLastTrip[slot] = foundLast
+                        firstActive = foundFirst
+                    }
+                    if (firstActive < 0) continue
+                    val lastActive = patLastTrip[slot]
+                    val maxPossibleBoardAtPat = dayOffsetSec + pattern.startSecs[lastActive] + pattern.maxDepOffsetSec
 
                     var activeTripIdx = -1
                     var activeBoardStopIdx = -1
@@ -2553,37 +2890,84 @@ class TransitRouteEngine(
 
                     for (seq in 0 until patLen) {
                         val stopIdx = stopsInPat[seq]
+                        val stopFlag = flagsInPat[seq].toInt()
+                        val pickupOk = (stopFlag and 1) != 0
+                        val dropOffOk = (stopFlag and 2) != 0
 
-                        if (activeTripIdx >= 0 && activeProfile != null && seq < activeProfile.arrOffsets.size) {
-                            val arrSec = activeStartWithDay + activeProfile.arrOffsets[seq]
-                            if (arrSec in activeBoardSec..globalCutoffSec) {
-                                val existingCutoff = minOf(bestOverallArr[stopIdx], curArr[stopIdx])
-                                val usesRail = routeIsRail || (activePrevStep?.usesRail == true)
-                                if (arrSec < existingCutoff) {
-                                    curArr[stopIdx] = arrSec
-                                    bestOverallArr[stopIdx] = arrSec
-                                    nextMarked[stopIdx] = true
-                                    val step = RaptorStep(
-                                        stopIdx = stopIdx,
-                                        arrivalSec = arrSec,
-                                        previous = activePrevStep,
-                                        patternId = patternId,
-                                        tripIndex = activeTripIdx,
-                                        serviceDayOffset = dayOffset,
-                                        boardStopIdx = activeBoardStopIdx,
-                                        boardSec = activeBoardSec,
-                                        alightSec = arrSec,
-                                        isWalkTransfer = false,
-                                        usesRail = usesRail
-                                    )
-                                    curLabels[stopIdx] = step
-                                    if (stopIdx in destStopSet) {
-                                        val fWalk = destinationTargets[stopIdx]
-                                        val finalArrival = arrSec + ((fWalk?.walkMinutes ?: 0L) * 60L).toInt()
-                                        if (finalArrival <= maxEndSec) {
-                                            roundDestSteps.add(step to fWalk)
-                                            if (finalArrival < bestDestFinalSec) {
-                                                bestDestFinalSec = finalArrival
+                        if (dropOffOk) {
+                            if (activeTripIdx >= 0 && activeProfile != null && seq < activeProfile.arrOffsets.size) {
+                                val arrSec = activeStartWithDay + activeProfile.arrOffsets[seq]
+                                if (arrSec in activeBoardSec..globalCutoffSec) {
+                                    val existingCutoff = minOf(bestOverallArr[stopIdx], curArr[stopIdx])
+                                    val usesRail = routeIsRail || (activePrevStep?.usesRail == true)
+                                    if (arrSec < existingCutoff) {
+                                        curArr[stopIdx] = arrSec
+                                        bestOverallArr[stopIdx] = arrSec
+                                        if (!nextMarked[stopIdx]) {
+                                            nextMarked[stopIdx] = true
+                                            nextMarkedList[nextMarkedCount++] = stopIdx
+                                        }
+                                        val step = RaptorStep(
+                                            stopIdx = stopIdx,
+                                            arrivalSec = arrSec,
+                                            previous = activePrevStep,
+                                            patternId = patternId,
+                                            tripIndex = activeTripIdx,
+                                            serviceDayOffset = dayOffset,
+                                            boardStopIdx = activeBoardStopIdx,
+                                            boardSec = activeBoardSec,
+                                            alightSec = arrSec,
+                                            isWalkTransfer = false,
+                                            usesRail = usesRail
+                                        )
+                                        curLabels[stopIdx] = step
+                                        if (stopIdx in destStopSet) {
+                                            val fWalk = destinationTargets[stopIdx]
+                                            val finalArrival = arrSec + ((fWalk?.walkMinutes ?: 0L) * 60L).toInt()
+                                            if (finalArrival <= maxEndSec) {
+                                                roundDestSteps.add(step to fWalk)
+                                                if (finalArrival < bestDestFinalSec) {
+                                                    bestDestFinalSec = finalArrival
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (preferTrain && activeRailTripIdx >= 0 && activeRailProfile != null &&
+                                seq < activeRailProfile.arrOffsets.size
+                            ) {
+                                val arrSec = activeRailStartWithDay + activeRailProfile.arrOffsets[seq]
+                                val usesRail = routeIsRail || (activeRailPrevStep?.usesRail == true)
+                                if (usesRail && arrSec in activeRailBoardSec..globalCutoffSec) {
+                                    val existingRailCutoff = minOf(bestRailArr!![stopIdx], curRailArr!![stopIdx])
+                                    if (arrSec < existingRailCutoff) {
+                                        curRailArr[stopIdx] = arrSec
+                                        bestRailArr[stopIdx] = arrSec
+                                        if (!nextMarkedRail!![stopIdx]) {
+                                            nextMarkedRail[stopIdx] = true
+                                            nextMarkedRailList!![nextMarkedRailCount++] = stopIdx
+                                        }
+                                        val step = RaptorStep(
+                                            stopIdx = stopIdx,
+                                            arrivalSec = arrSec,
+                                            previous = activeRailPrevStep,
+                                            patternId = patternId,
+                                            tripIndex = activeRailTripIdx,
+                                            serviceDayOffset = dayOffset,
+                                            boardStopIdx = activeRailBoardStopIdx,
+                                            boardSec = activeRailBoardSec,
+                                            alightSec = arrSec,
+                                            isWalkTransfer = false,
+                                            usesRail = true
+                                        )
+                                        curRailLabels!![stopIdx] = step
+                                        if (stopIdx in destStopSet) {
+                                            val fWalk = destinationTargets[stopIdx]
+                                            val finalArrival = arrSec + ((fWalk?.walkMinutes ?: 0L) * 60L).toInt()
+                                            if (finalArrival <= maxEndSec) {
+                                                roundDestSteps.add(step to fWalk)
                                             }
                                         }
                                     }
@@ -2591,61 +2975,36 @@ class TransitRouteEngine(
                             }
                         }
 
-                        if (preferTrain && activeRailTripIdx >= 0 && activeRailProfile != null &&
-                            seq < activeRailProfile.arrOffsets.size
-                        ) {
-                            val arrSec = activeRailStartWithDay + activeRailProfile.arrOffsets[seq]
-                            val usesRail = routeIsRail || (activeRailPrevStep?.usesRail == true)
-                            if (usesRail && arrSec in activeRailBoardSec..globalCutoffSec) {
-                                val existingRailCutoff = minOf(bestRailArr!![stopIdx], curRailArr!![stopIdx])
-                                if (arrSec < existingRailCutoff) {
-                                    curRailArr[stopIdx] = arrSec
-                                    bestRailArr[stopIdx] = arrSec
-                                    nextMarkedRail!![stopIdx] = true
-                                    val step = RaptorStep(
-                                        stopIdx = stopIdx,
-                                        arrivalSec = arrSec,
-                                        previous = activeRailPrevStep,
-                                        patternId = patternId,
-                                        tripIndex = activeRailTripIdx,
-                                        serviceDayOffset = dayOffset,
-                                        boardStopIdx = activeRailBoardStopIdx,
-                                        boardSec = activeRailBoardSec,
-                                        alightSec = arrSec,
-                                        isWalkTransfer = false,
-                                        usesRail = true
-                                    )
-                                    curRailLabels!![stopIdx] = step
-                                    if (stopIdx in destStopSet) {
-                                        val fWalk = destinationTargets[stopIdx]
-                                        val finalArrival = arrSec + ((fWalk?.walkMinutes ?: 0L) * 60L).toInt()
-                                        if (finalArrival <= maxEndSec) {
-                                            roundDestSteps.add(step to fWalk)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (seq >= patLen - 1) continue
+                        if (seq >= patLen - 1 || !pickupOk) continue
 
                         if (markedStops[stopIdx]) {
                             val prevReady = prevArr[stopIdx]
                             if (prevReady < globalCutoffSec) {
                                 val prevStep = prevLabels[stopIdx]
                                 val minBoardSec = if (round == 1) prevReady else prevReady + transferBufferSec
-                                val maxBoardSec = if (round > 1 && maxTransferWaitSec != null) {
+                                val rawMaxBoard = if (round > 1 && maxTransferWaitSec != null) {
                                     minOf(globalCutoffSec, prevReady + maxTransferWaitSec)
                                 } else {
                                     globalCutoffSec
                                 }
+                                val maxBoardSec = if (round == 1 && round1MaxBoardSec != null) {
+                                    minOf(rawMaxBoard, round1MaxBoardSec)
+                                } else {
+                                    rawMaxBoard
+                                }
 
-                                if (minBoardSec <= maxBoardSec) {
-                                    val limitTrip = if (activeTripIdx >= 0) activeTripIdx else pattern.tripCount
-                                    val startTrip = lowerBoundStartIndex(
-                                        pattern.startSecs,
-                                        limitTrip,
-                                        minBoardSec - dayOffsetSec - pattern.maxDepOffsetSec
+                                if (minBoardSec <= maxBoardSec && minBoardSec <= maxPossibleBoardAtPat) {
+                                    val limitTrip = minOf(
+                                        if (activeTripIdx >= 0) activeTripIdx else pattern.tripCount,
+                                        lastActive + 1
+                                    )
+                                    val startTrip = maxOf(
+                                        firstActive,
+                                        lowerBoundStartIndex(
+                                            pattern.startSecs,
+                                            limitTrip,
+                                            minBoardSec - dayOffsetSec - pattern.maxDepOffsetSec
+                                        )
                                     )
                                     for (tripIdx in startTrip until limitTrip) {
                                         val startWithDay = dayOffsetSec + pattern.startSecs[tripIdx]
@@ -2691,18 +3050,29 @@ class TransitRouteEngine(
                                 val prevStep = if (useRailPrev) prevRailLabels!![stopIdx] else prevLabels[stopIdx]
 
                                 val minBoardSec = if (round == 1) prevReady else prevReady + transferBufferSec
-                                val maxBoardSec = if (round > 1 && maxTransferWaitSec != null) {
+                                val rawMaxBoard = if (round > 1 && maxTransferWaitSec != null) {
                                     minOf(globalCutoffSec, prevReady + maxTransferWaitSec)
                                 } else {
                                     globalCutoffSec
                                 }
+                                val maxBoardSec = if (round == 1 && round1MaxBoardSec != null) {
+                                    minOf(rawMaxBoard, round1MaxBoardSec)
+                                } else {
+                                    rawMaxBoard
+                                }
 
-                                if (minBoardSec <= maxBoardSec) {
-                                    val limitTrip = if (activeRailTripIdx >= 0) activeRailTripIdx else pattern.tripCount
-                                    val startTrip = lowerBoundStartIndex(
-                                        pattern.startSecs,
-                                        limitTrip,
-                                        minBoardSec - dayOffsetSec - pattern.maxDepOffsetSec
+                                if (minBoardSec <= maxBoardSec && minBoardSec <= maxPossibleBoardAtPat) {
+                                    val limitTrip = minOf(
+                                        if (activeRailTripIdx >= 0) activeRailTripIdx else pattern.tripCount,
+                                        lastActive + 1
+                                    )
+                                    val startTrip = maxOf(
+                                        firstActive,
+                                        lowerBoundStartIndex(
+                                            pattern.startSecs,
+                                            limitTrip,
+                                            minBoardSec - dayOffsetSec - pattern.maxDepOffsetSec
+                                        )
                                     )
                                     for (tripIdx in startTrip until limitTrip) {
                                         val startWithDay = dayOffsetSec + pattern.startSecs[tripIdx]
@@ -2741,82 +3111,86 @@ class TransitRouteEngine(
             }
 
             if (isCancelled()) return emptyList()
-
-            var improvedAny = false
-            for (i in 0 until stopCount) {
-                if (nextMarked[i] || (nextMarkedRail != null && nextMarkedRail[i])) {
-                    improvedAny = true
-                    break
-                }
-            }
-            if (!improvedAny) break
+            if (nextMarkedCount == 0 && nextMarkedRailCount == 0) break
             if (round == maxTransfers + 1) break
 
             val hasCityRestriction = blockedTransferCityNorm.isNotEmpty() || allowedTransferCityNorm.isNotEmpty()
-            val nextRoundArr = IntArray(stopCount) { INF_SEC }
-            val nextRoundLabels = arrayOfNulls<RaptorStep>(stopCount)
-            val nextRoundMarked = BooleanArray(stopCount)
+            var nextRoundCount = 0
+            var nextRoundRailCount = 0
 
-            val nextRoundRailArr = if (preferTrain) IntArray(stopCount) { INF_SEC } else null
-            val nextRoundRailLabels = if (preferTrain) arrayOfNulls<RaptorStep>(stopCount) else null
-            val nextRoundMarkedRail = if (preferTrain) BooleanArray(stopCount) else null
-
-            for (sIdx in 0 until stopCount) {
-                if (nextMarked[sIdx]) {
-                    if (!hasCityRestriction || isTransferStopAllowed(network, sIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
-                        nextRoundArr[sIdx] = curArr[sIdx]
-                        nextRoundLabels[sIdx] = curLabels[sIdx]
+            for (i in 0 until nextMarkedCount) {
+                val sIdx = nextMarkedList[i]
+                if (!hasCityRestriction || isTransferStopAllowed(network, sIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
+                    nextRoundArr[sIdx] = curArr[sIdx]
+                    nextRoundLabels[sIdx] = curLabels[sIdx]
+                    if (!nextRoundMarked[sIdx]) {
                         nextRoundMarked[sIdx] = true
+                        nextRoundList[nextRoundCount++] = sIdx
                     }
                 }
-                if (preferTrain && nextMarkedRail!![sIdx]) {
+            }
+            if (preferTrain) {
+                for (i in 0 until nextMarkedRailCount) {
+                    val sIdx = nextMarkedRailList!![i]
                     if (!hasCityRestriction || isTransferStopAllowed(network, sIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
                         nextRoundRailArr!![sIdx] = curRailArr!![sIdx]
                         nextRoundRailLabels!![sIdx] = curRailLabels!![sIdx]
-                        nextRoundMarkedRail!![sIdx] = true
+                        if (!nextRoundRailMarked!![sIdx]) {
+                            nextRoundRailMarked[sIdx] = true
+                            nextRoundRailList!![nextRoundRailCount++] = sIdx
+                        }
                     }
                 }
             }
 
             if (allowWalkingTransfers) {
-                for (sIdx in 0 until stopCount) {
-                    if (nextRoundMarked[sIdx]) {
-                        val arrAtS = curArr[sIdx]
-                        val stepAtS = curLabels[sIdx]
-                        if (stepAtS != null && arrAtS < bestDestFinalSec + 2700) {
-                            for (neighbor in network.getTransferNeighbors(sIdx)) {
-                                if (hasCityRestriction && !isTransferStopAllowed(network, neighbor.stopIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
-                                    continue
-                                }
-                                val walkArr = arrAtS + (neighbor.walkMinutes * 60L).toInt()
-                                if (walkArr < maxEndSec && walkArr < nextRoundArr[neighbor.stopIdx] && walkArr < bestOverallArr[neighbor.stopIdx]) {
-                                    nextRoundArr[neighbor.stopIdx] = walkArr
-                                    bestOverallArr[neighbor.stopIdx] = walkArr
+                for (i in 0 until nextMarkedCount) {
+                    val sIdx = nextMarkedList[i]
+                    if (!nextRoundMarked[sIdx]) continue
+                    val arrAtS = curArr[sIdx]
+                    val stepAtS = curLabels[sIdx]
+                    if (stepAtS != null && arrAtS < bestDestFinalSec + 2700) {
+                        for (neighbor in network.getTransferNeighbors(sIdx)) {
+                            if (!network.stopHasAnyPickup[neighbor.stopIdx]) continue
+                            if (hasCityRestriction && !isTransferStopAllowed(network, neighbor.stopIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
+                                continue
+                            }
+                            val walkArr = arrAtS + (neighbor.walkMinutes * 60L).toInt()
+                            if (walkArr < maxEndSec && walkArr < nextRoundArr[neighbor.stopIdx] && walkArr < bestOverallArr[neighbor.stopIdx]) {
+                                nextRoundArr[neighbor.stopIdx] = walkArr
+                                bestOverallArr[neighbor.stopIdx] = walkArr
+                                if (!nextRoundMarked[neighbor.stopIdx]) {
                                     nextRoundMarked[neighbor.stopIdx] = true
-                                    nextRoundLabels[neighbor.stopIdx] = RaptorStep(
-                                        stopIdx = neighbor.stopIdx,
-                                        arrivalSec = walkArr,
-                                        previous = stepAtS,
-                                        patternId = 0,
-                                        tripIndex = -1,
-                                        serviceDayOffset = 0,
-                                        boardStopIdx = sIdx,
-                                        boardSec = arrAtS,
-                                        alightSec = walkArr,
-                                        isWalkTransfer = true,
-                                        walkDistanceMeters = neighbor.distanceMeters,
-                                        usesRail = stepAtS.usesRail
-                                    )
+                                    nextRoundList[nextRoundCount++] = neighbor.stopIdx
                                 }
+                                nextRoundLabels[neighbor.stopIdx] = RaptorStep(
+                                    stopIdx = neighbor.stopIdx,
+                                    arrivalSec = walkArr,
+                                    previous = stepAtS,
+                                    patternId = 0,
+                                    tripIndex = -1,
+                                    serviceDayOffset = 0,
+                                    boardStopIdx = sIdx,
+                                    boardSec = arrAtS,
+                                    alightSec = walkArr,
+                                    isWalkTransfer = true,
+                                    walkDistanceMeters = neighbor.distanceMeters,
+                                    usesRail = stepAtS.usesRail
+                                )
                             }
                         }
                     }
+                }
 
-                    if (preferTrain && nextRoundMarkedRail!![sIdx]) {
+                if (preferTrain) {
+                    for (i in 0 until nextMarkedRailCount) {
+                        val sIdx = nextMarkedRailList!![i]
+                        if (!nextRoundRailMarked!![sIdx]) continue
                         val arrAtS = curRailArr!![sIdx]
                         val stepAtS = curRailLabels!![sIdx]
                         if (stepAtS != null && arrAtS < bestDestFinalSec + 2700) {
                             for (neighbor in network.getTransferNeighbors(sIdx)) {
+                                if (!network.stopHasAnyPickup[neighbor.stopIdx]) continue
                                 if (hasCityRestriction && !isTransferStopAllowed(network, neighbor.stopIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
                                     continue
                                 }
@@ -2824,7 +3198,10 @@ class TransitRouteEngine(
                                 if (walkArr < maxEndSec && walkArr < nextRoundRailArr!![neighbor.stopIdx] && walkArr < bestRailArr!![neighbor.stopIdx]) {
                                     nextRoundRailArr[neighbor.stopIdx] = walkArr
                                     bestRailArr[neighbor.stopIdx] = walkArr
-                                    nextRoundMarkedRail[neighbor.stopIdx] = true
+                                    if (!nextRoundRailMarked[neighbor.stopIdx]) {
+                                        nextRoundRailMarked[neighbor.stopIdx] = true
+                                        nextRoundRailList!![nextRoundRailCount++] = neighbor.stopIdx
+                                    }
                                     nextRoundRailLabels!![neighbor.stopIdx] = RaptorStep(
                                         stopIdx = neighbor.stopIdx,
                                         arrivalSec = walkArr,
@@ -2846,22 +3223,86 @@ class TransitRouteEngine(
                 }
             }
 
-            var anyTransferAllowed = false
-            for (i in 0 until stopCount) {
-                if (nextRoundMarked[i] || (nextRoundMarkedRail != null && nextRoundMarkedRail[i])) {
-                    anyTransferAllowed = true
-                    break
-                }
+            if (nextRoundCount == 0 && nextRoundRailCount == 0) break
+
+            for (k in 0 until markedCount) {
+                val s = markedList[k]
+                prevArr[s] = INF_SEC
+                prevLabels[s] = null
+                markedStops[s] = false
             }
-            if (!anyTransferAllowed) break
+            for (k in 0 until nextMarkedCount) {
+                val s = nextMarkedList[k]
+                curArr[s] = INF_SEC
+                curLabels[s] = null
+                nextMarked[s] = false
+            }
+
+            val oldPrevArr = prevArr
+            val oldPrevLbl = prevLabels
+            val oldPrevMk = markedStops
+            val oldPrevList = markedList
+
+            val oldCurArr = curArr
+            val oldCurLbl = curLabels
+            val oldCurMk = nextMarked
+            val oldCurList = nextMarkedList
 
             prevArr = nextRoundArr
             prevLabels = nextRoundLabels
             markedStops = nextRoundMarked
+            markedList = nextRoundList
+            markedCount = nextRoundCount
+
+            curArr = oldPrevArr
+            curLabels = oldPrevLbl
+            nextMarked = oldPrevMk
+            nextMarkedList = oldPrevList
+
+            nextRoundArr = oldCurArr
+            nextRoundLabels = oldCurLbl
+            nextRoundMarked = oldCurMk
+            nextRoundList = oldCurList
+
             if (preferTrain) {
+                for (k in 0 until markedRailCount) {
+                    val s = markedRailList!![k]
+                    prevRailArr!![s] = INF_SEC
+                    prevRailLabels!![s] = null
+                    markedRailStops!![s] = false
+                }
+                for (k in 0 until nextMarkedRailCount) {
+                    val s = nextMarkedRailList!![k]
+                    curRailArr!![s] = INF_SEC
+                    curRailLabels!![s] = null
+                    nextMarkedRail!![s] = false
+                }
+
+                val oldPrevRArr = prevRailArr
+                val oldPrevRLbl = prevRailLabels
+                val oldPrevRMk = markedRailStops
+                val oldPrevRList = markedRailList
+
+                val oldCurRArr = curRailArr
+                val oldCurRLbl = curRailLabels
+                val oldCurRMk = nextMarkedRail
+                val oldCurRList = nextMarkedRailList
+
                 prevRailArr = nextRoundRailArr
                 prevRailLabels = nextRoundRailLabels
-                markedRailStops = nextRoundMarkedRail
+                markedRailStops = nextRoundRailMarked
+                markedRailList = nextRoundRailList
+                markedRailCount = nextRoundRailCount
+
+                curRailArr = oldPrevRArr
+                curRailLabels = oldPrevRLbl
+                nextMarkedRail = oldPrevRMk
+                nextMarkedRailList = oldPrevRList
+
+                nextRoundRailArr = oldCurRArr
+                nextRoundRailLabels = oldCurRLbl
+                nextRoundRailMarked = oldCurRMk
+                nextRoundRailList = oldCurRList
             }
         }
 
@@ -2889,29 +3330,88 @@ class TransitRouteEngine(
         preferTrain: Boolean,
         blockedTransferCityNorm: String = "",
         allowedTransferCityNorm: String = "",
+        round1MinAlightSec: Int? = null,
         isCancelled: () -> Boolean = { false }
     ): List<Journey> {
         val stopCount = network.stopCount
         val effectiveTargetSec = targetArrSec - waveShiftSec
         val minStartSec = effectiveTargetSec - (MAX_JOURNEY_MINUTES * 60L).toInt()
 
-        var prevMaxArr = IntArray(stopCount) { NEG_INF_SEC }
-        var prevLabels = arrayOfNulls<ReverseStep>(stopCount)
+        val depBuf0 = IntArray(stopCount) { NEG_INF_SEC }
+        val depBuf1 = IntArray(stopCount) { NEG_INF_SEC }
+        val depBuf2 = IntArray(stopCount) { NEG_INF_SEC }
+        val lblBuf0 = arrayOfNulls<ReverseStep>(stopCount)
+        val lblBuf1 = arrayOfNulls<ReverseStep>(stopCount)
+        val lblBuf2 = arrayOfNulls<ReverseStep>(stopCount)
+        val mkBuf0 = BooleanArray(stopCount)
+        val mkBuf1 = BooleanArray(stopCount)
+        val mkBuf2 = BooleanArray(stopCount)
+        val listBuf0 = IntArray(stopCount)
+        val listBuf1 = IntArray(stopCount)
+        val listBuf2 = IntArray(stopCount)
+
+        var prevMaxArr = depBuf0
+        var prevLabels = lblBuf0
+        var markedStops = mkBuf0
+        var markedList = listBuf0
+        var markedCount = 0
+
+        var curMaxDep = depBuf1
+        var curLabels = lblBuf1
+        var nextMarked = mkBuf1
+        var nextMarkedList = listBuf1
+
+        var nextRoundMaxDep = depBuf2
+        var nextRoundLabels = lblBuf2
+        var nextRoundMarked = mkBuf2
+        var nextRoundList = listBuf2
+
         val bestOverallDep = IntArray(stopCount) { NEG_INF_SEC }
-        var markedStops = BooleanArray(stopCount)
 
-        var prevRailMaxArr = if (preferTrain) IntArray(stopCount) { NEG_INF_SEC } else null
-        var prevRailLabels = if (preferTrain) arrayOfNulls<ReverseStep>(stopCount) else null
+        val railDepBuf0 = if (preferTrain) IntArray(stopCount) { NEG_INF_SEC } else null
+        val railDepBuf1 = if (preferTrain) IntArray(stopCount) { NEG_INF_SEC } else null
+        val railDepBuf2 = if (preferTrain) IntArray(stopCount) { NEG_INF_SEC } else null
+        val railLblBuf0 = if (preferTrain) arrayOfNulls<ReverseStep>(stopCount) else null
+        val railLblBuf1 = if (preferTrain) arrayOfNulls<ReverseStep>(stopCount) else null
+        val railLblBuf2 = if (preferTrain) arrayOfNulls<ReverseStep>(stopCount) else null
+        val railMkBuf0 = if (preferTrain) BooleanArray(stopCount) else null
+        val railMkBuf1 = if (preferTrain) BooleanArray(stopCount) else null
+        val railMkBuf2 = if (preferTrain) BooleanArray(stopCount) else null
+        val railListBuf0 = if (preferTrain) IntArray(stopCount) else null
+        val railListBuf1 = if (preferTrain) IntArray(stopCount) else null
+        val railListBuf2 = if (preferTrain) IntArray(stopCount) else null
+
+        var prevRailMaxArr = railDepBuf0
+        var prevRailLabels = railLblBuf0
+        var markedRailStops = railMkBuf0
+        var markedRailList = railListBuf0
+        var markedRailCount = 0
+
+        var curRailMaxDep = railDepBuf1
+        var curRailLabels = railLblBuf1
+        var nextMarkedRail = railMkBuf1
+        var nextMarkedRailList = railListBuf1
+
+        var nextRoundRailMaxDep = railDepBuf2
+        var nextRoundRailLabels = railLblBuf2
+        var nextRoundRailMarked = railMkBuf2
+        var nextRoundRailList = railListBuf2
+
         val bestRailDep = if (preferTrain) IntArray(stopCount) { NEG_INF_SEC } else null
-        var markedRailStops = if (preferTrain) BooleanArray(stopCount) else null
 
+        var maxSeedTarget = NEG_INF_SEC
         for ((stopIdx, finalWalk) in destinationTargets) {
             val latestArrAtStop = effectiveTargetSec - ((finalWalk?.walkMinutes ?: 0L) * 60L).toInt()
             if (latestArrAtStop < minStartSec) continue
+            if (latestArrAtStop > maxSeedTarget) maxSeedTarget = latestArrAtStop
             prevMaxArr[stopIdx] = latestArrAtStop
             bestOverallDep[stopIdx] = latestArrAtStop
-            markedStops[stopIdx] = true
+            if (!markedStops[stopIdx]) {
+                markedStops[stopIdx] = true
+                markedList[markedCount++] = stopIdx
+            }
         }
+        if (markedCount == 0 || maxSeedTarget == NEG_INF_SEC) return emptyList()
 
         val originStopList = initialWalks.keys.toIntArray()
         val originStopSet = HashSet<Int>(originStopList.size * 2).apply {
@@ -2923,27 +3423,37 @@ class TransitRouteEngine(
         val activePatternMark = BooleanArray(network.patterns.size)
         val activePatternsQueue = IntArray(network.patterns.size)
 
+        val dayCount = dayOffsets.size
+        val patternCount = network.patterns.size
+        val patFirstTrip = IntArray(patternCount * dayCount) { -2 }
+        val patLastTrip = IntArray(patternCount * dayCount)
+
         for (round in 1..(maxTransfers + 1)) {
             if (isCancelled()) return emptyList()
 
-            val curMaxDep = IntArray(stopCount) { NEG_INF_SEC }
-            val curLabels = arrayOfNulls<ReverseStep>(stopCount)
-            val nextMarked = BooleanArray(stopCount)
-
-            val curRailMaxDep = if (preferTrain) IntArray(stopCount) { NEG_INF_SEC } else null
-            val curRailLabels = if (preferTrain) arrayOfNulls<ReverseStep>(stopCount) else null
-            val nextMarkedRail = if (preferTrain) BooleanArray(stopCount) else null
+            var nextMarkedCount = 0
+            var nextMarkedRailCount = 0
 
             var activePatternCount = 0
-            for (sIdx in 0 until stopCount) {
-                val isNorm = markedStops[sIdx]
-                val isRailM = markedRailStops != null && markedRailStops[sIdx]
-                if (!isNorm && !isRailM) continue
+            for (i in 0 until markedCount) {
+                val sIdx = markedList[i]
                 val pats = network.patternsByStop[sIdx]
                 for (pId in pats) {
                     if (!activePatternMark[pId]) {
                         activePatternMark[pId] = true
                         activePatternsQueue[activePatternCount++] = pId
+                    }
+                }
+            }
+            if (markedRailList != null) {
+                for (i in 0 until markedRailCount) {
+                    val sIdx = markedRailList[i]
+                    val pats = network.patternsByStop[sIdx]
+                    for (pId in pats) {
+                        if (!activePatternMark[pId]) {
+                            activePatternMark[pId] = true
+                            activePatternsQueue[activePatternCount++] = pId
+                        }
                     }
                 }
             }
@@ -2965,13 +3475,38 @@ class TransitRouteEngine(
                 if (busOnly && routeIsRail) continue
 
                 val stopsInPat = pattern.stopIndices
+                val flagsInPat = pattern.stopFlags
                 val patLen = stopsInPat.size
                 if (patLen < 2 || pattern.tripCount == 0) continue
 
-                for (dIdx in dayOffsets.indices) {
+                for (dIdx in 0 until dayCount) {
                     val dayOffset = dayOffsets[dIdx]
                     val dayOffsetSec = dayOffset * 86400
                     val activeServices = activeServicesByOffset[dIdx]
+
+                    val slot = patternId * dayCount + dIdx
+                    var firstActive = patFirstTrip[slot]
+                    if (firstActive == -2) {
+                        val minStartForPat = minStartSec - dayOffsetSec - pattern.maxDepOffsetSec
+                        val maxStartForPat = maxSeedTarget - dayOffsetSec - minOf(0, pattern.minArrOffsetSec)
+                        val lo = lowerBoundStartIndex(pattern.startSecs, pattern.tripCount, minStartForPat)
+                        val hi = upperBoundStartIndex(pattern.startSecs, lo, maxStartForPat)
+                        var foundFirst = -1
+                        var foundLast = -1
+                        for (t in lo..hi) {
+                            val sIdx = pattern.serviceIndices[t]
+                            if (sIdx in activeServices.indices && activeServices[sIdx]) {
+                                if (foundFirst < 0) foundFirst = t
+                                foundLast = t
+                            }
+                        }
+                        patFirstTrip[slot] = foundFirst
+                        patLastTrip[slot] = foundLast
+                        firstActive = foundFirst
+                    }
+                    if (firstActive < 0) continue
+                    val lastActive = patLastTrip[slot]
+                    val minPossibleAlightAtPat = dayOffsetSec + pattern.startSecs[firstActive] + minOf(0, pattern.minArrOffsetSec)
 
                     var activeTripIdx = -1
                     var activeAlightStopIdx = -1
@@ -2989,36 +3524,82 @@ class TransitRouteEngine(
 
                     for (seq in (patLen - 1) downTo 0) {
                         val stopIdx = stopsInPat[seq]
+                        val stopFlag = flagsInPat[seq].toInt()
+                        val pickupOk = (stopFlag and 1) != 0
+                        val dropOffOk = (stopFlag and 2) != 0
 
-                        if (activeTripIdx >= 0 && activeProfile != null && seq < activeProfile.depOffsets.size) {
-                            val depSec = activeStartWithDay + activeProfile.depOffsets[seq]
-                            if (depSec in globalFloorSec..activeAlightArrSec) {
-                                val existingFloor = maxOf(bestOverallDep[stopIdx], curMaxDep[stopIdx])
-                                val usesRail = routeIsRail || (activeNextStep?.usesRail == true)
-                                if (depSec > existingFloor) {
-                                    curMaxDep[stopIdx] = depSec
-                                    bestOverallDep[stopIdx] = depSec
-                                    nextMarked[stopIdx] = true
-                                    val step = ReverseStep(
-                                        boardStopIdx = stopIdx,
-                                        boardSec = depSec,
-                                        alightStopIdx = activeAlightStopIdx,
-                                        alightSec = activeAlightArrSec,
-                                        patternId = patternId,
-                                        tripIndex = activeTripIdx,
-                                        serviceDayOffset = dayOffset,
-                                        isWalkTransfer = false,
-                                        usesRail = usesRail,
-                                        next = activeNextStep
-                                    )
-                                    curLabels[stopIdx] = step
-                                    if (stopIdx in originStopSet) {
-                                        val iWalk = initialWalks[stopIdx]
-                                        val finalDep = depSec - ((iWalk?.walkMinutes ?: 0L) * 60L).toInt()
-                                        if (finalDep >= minStartSec) {
-                                            roundOriginSteps.add(step to iWalk)
-                                            if (finalDep > bestOriginDepSec) {
-                                                bestOriginDepSec = finalDep
+                        if (pickupOk) {
+                            if (activeTripIdx >= 0 && activeProfile != null && seq < activeProfile.depOffsets.size) {
+                                val depSec = activeStartWithDay + activeProfile.depOffsets[seq]
+                                if (depSec in globalFloorSec..activeAlightArrSec) {
+                                    val existingFloor = maxOf(bestOverallDep[stopIdx], curMaxDep[stopIdx])
+                                    val usesRail = routeIsRail || (activeNextStep?.usesRail == true)
+                                    if (depSec > existingFloor) {
+                                        curMaxDep[stopIdx] = depSec
+                                        bestOverallDep[stopIdx] = depSec
+                                        if (!nextMarked[stopIdx]) {
+                                            nextMarked[stopIdx] = true
+                                            nextMarkedList[nextMarkedCount++] = stopIdx
+                                        }
+                                        val step = ReverseStep(
+                                            boardStopIdx = stopIdx,
+                                            boardSec = depSec,
+                                            alightStopIdx = activeAlightStopIdx,
+                                            alightSec = activeAlightArrSec,
+                                            patternId = patternId,
+                                            tripIndex = activeTripIdx,
+                                            serviceDayOffset = dayOffset,
+                                            isWalkTransfer = false,
+                                            usesRail = usesRail,
+                                            next = activeNextStep
+                                        )
+                                        curLabels[stopIdx] = step
+                                        if (stopIdx in originStopSet) {
+                                            val iWalk = initialWalks[stopIdx]
+                                            val finalDep = depSec - ((iWalk?.walkMinutes ?: 0L) * 60L).toInt()
+                                            if (finalDep >= minStartSec) {
+                                                roundOriginSteps.add(step to iWalk)
+                                                if (finalDep > bestOriginDepSec) {
+                                                    bestOriginDepSec = finalDep
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (preferTrain && activeRailTripIdx >= 0 && activeRailProfile != null &&
+                                seq < activeRailProfile.depOffsets.size
+                            ) {
+                                val depSec = activeRailStartWithDay + activeRailProfile.depOffsets[seq]
+                                val usesRail = routeIsRail || (activeRailNextStep?.usesRail == true)
+                                if (usesRail && depSec in globalFloorSec..activeRailAlightArrSec) {
+                                    val existingFloor = maxOf(bestRailDep!![stopIdx], curRailMaxDep!![stopIdx])
+                                    if (depSec > existingFloor) {
+                                        curRailMaxDep[stopIdx] = depSec
+                                        bestRailDep[stopIdx] = depSec
+                                        if (!nextMarkedRail!![stopIdx]) {
+                                            nextMarkedRail[stopIdx] = true
+                                            nextMarkedRailList!![nextMarkedRailCount++] = stopIdx
+                                        }
+                                        val step = ReverseStep(
+                                            boardStopIdx = stopIdx,
+                                            boardSec = depSec,
+                                            alightStopIdx = activeRailAlightStopIdx,
+                                            alightSec = activeRailAlightArrSec,
+                                            patternId = patternId,
+                                            tripIndex = activeRailTripIdx,
+                                            serviceDayOffset = dayOffset,
+                                            isWalkTransfer = false,
+                                            usesRail = true,
+                                            next = activeRailNextStep
+                                        )
+                                        curRailLabels!![stopIdx] = step
+                                        if (stopIdx in originStopSet) {
+                                            val iWalk = initialWalks[stopIdx]
+                                            val finalDep = depSec - ((iWalk?.walkMinutes ?: 0L) * 60L).toInt()
+                                            if (finalDep >= minStartSec) {
+                                                roundOriginSteps.add(step to iWalk)
                                             }
                                         }
                                     }
@@ -3026,58 +3607,31 @@ class TransitRouteEngine(
                             }
                         }
 
-                        if (preferTrain && activeRailTripIdx >= 0 && activeRailProfile != null &&
-                            seq < activeRailProfile.depOffsets.size
-                        ) {
-                            val depSec = activeRailStartWithDay + activeRailProfile.depOffsets[seq]
-                            val usesRail = routeIsRail || (activeRailNextStep?.usesRail == true)
-                            if (usesRail && depSec in globalFloorSec..activeRailAlightArrSec) {
-                                val existingFloor = maxOf(bestRailDep!![stopIdx], curRailMaxDep!![stopIdx])
-                                if (depSec > existingFloor) {
-                                    curRailMaxDep[stopIdx] = depSec
-                                    bestRailDep[stopIdx] = depSec
-                                    nextMarkedRail!![stopIdx] = true
-                                    val step = ReverseStep(
-                                        boardStopIdx = stopIdx,
-                                        boardSec = depSec,
-                                        alightStopIdx = activeRailAlightStopIdx,
-                                        alightSec = activeRailAlightArrSec,
-                                        patternId = patternId,
-                                        tripIndex = activeRailTripIdx,
-                                        serviceDayOffset = dayOffset,
-                                        isWalkTransfer = false,
-                                        usesRail = true,
-                                        next = activeRailNextStep
-                                    )
-                                    curRailLabels!![stopIdx] = step
-                                    if (stopIdx in originStopSet) {
-                                        val iWalk = initialWalks[stopIdx]
-                                        val finalDep = depSec - ((iWalk?.walkMinutes ?: 0L) * 60L).toInt()
-                                        if (finalDep >= minStartSec) {
-                                            roundOriginSteps.add(step to iWalk)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (seq <= 0) continue
+                        if (seq <= 0 || !dropOffOk) continue
 
                         if (markedStops[stopIdx]) {
                             val prevBound = prevMaxArr[stopIdx]
                             if (prevBound > globalFloorSec) {
                                 val nextStep = prevLabels[stopIdx]
                                 val maxAlightArrSec = if (round == 1) prevBound else prevBound - transferBufferSec
-                                val minAlightArrSec = if (round > 1 && maxTransferWaitSec != null) {
+                                val rawMinAlight = if (round > 1 && maxTransferWaitSec != null) {
                                     maxOf(globalFloorSec, prevBound - maxTransferWaitSec)
                                 } else {
                                     globalFloorSec
                                 }
+                                val minAlightArrSec = if (round == 1 && round1MinAlightSec != null) {
+                                    maxOf(rawMinAlight, round1MinAlightSec)
+                                } else {
+                                    rawMinAlight
+                                }
 
-                                if (maxAlightArrSec >= minAlightArrSec) {
-                                    val stopAtTrip = if (activeTripIdx >= 0) activeTripIdx + 1 else 0
+                                if (maxAlightArrSec >= minAlightArrSec && maxAlightArrSec >= minPossibleAlightAtPat) {
+                                    val stopAtTrip = maxOf(
+                                        firstActive,
+                                        if (activeTripIdx >= 0) activeTripIdx + 1 else 0
+                                    )
                                     val endTrip = minOf(
-                                        pattern.tripCount - 1,
+                                        lastActive,
                                         upperBoundStartIndex(
                                             pattern.startSecs,
                                             stopAtTrip,
@@ -3127,16 +3681,24 @@ class TransitRouteEngine(
                                 val nextStep = if (useRailNext) prevRailLabels!![stopIdx] else prevLabels[stopIdx]
 
                                 val maxAlightArrSec = if (round == 1) prevBound else prevBound - transferBufferSec
-                                val minAlightArrSec = if (round > 1 && maxTransferWaitSec != null) {
+                                val rawMinAlight = if (round > 1 && maxTransferWaitSec != null) {
                                     maxOf(globalFloorSec, prevBound - maxTransferWaitSec)
                                 } else {
                                     globalFloorSec
                                 }
+                                val minAlightArrSec = if (round == 1 && round1MinAlightSec != null) {
+                                    maxOf(rawMinAlight, round1MinAlightSec)
+                                } else {
+                                    rawMinAlight
+                                }
 
-                                if (maxAlightArrSec >= minAlightArrSec) {
-                                    val stopAtTrip = if (activeRailTripIdx >= 0) activeRailTripIdx + 1 else 0
+                                if (maxAlightArrSec >= minAlightArrSec && maxAlightArrSec >= minPossibleAlightAtPat) {
+                                    val stopAtTrip = maxOf(
+                                        firstActive,
+                                        if (activeRailTripIdx >= 0) activeRailTripIdx + 1 else 0
+                                    )
                                     val endTrip = minOf(
-                                        pattern.tripCount - 1,
+                                        lastActive,
                                         upperBoundStartIndex(
                                             pattern.startSecs,
                                             stopAtTrip,
@@ -3180,81 +3742,85 @@ class TransitRouteEngine(
             }
 
             if (isCancelled()) return emptyList()
-
-            var improvedAny = false
-            for (i in 0 until stopCount) {
-                if (nextMarked[i] || (nextMarkedRail != null && nextMarkedRail[i])) {
-                    improvedAny = true
-                    break
-                }
-            }
-            if (!improvedAny) break
+            if (nextMarkedCount == 0 && nextMarkedRailCount == 0) break
             if (round == maxTransfers + 1) break
 
             val hasCityRestriction = blockedTransferCityNorm.isNotEmpty() || allowedTransferCityNorm.isNotEmpty()
-            val nextRoundMaxDep = IntArray(stopCount) { NEG_INF_SEC }
-            val nextRoundLabels = arrayOfNulls<ReverseStep>(stopCount)
-            val nextRoundMarked = BooleanArray(stopCount)
+            var nextRoundCount = 0
+            var nextRoundRailCount = 0
 
-            val nextRoundRailMaxDep = if (preferTrain) IntArray(stopCount) { NEG_INF_SEC } else null
-            val nextRoundRailLabels = if (preferTrain) arrayOfNulls<ReverseStep>(stopCount) else null
-            val nextRoundMarkedRail = if (preferTrain) BooleanArray(stopCount) else null
-
-            for (sIdx in 0 until stopCount) {
-                if (nextMarked[sIdx]) {
-                    if (!hasCityRestriction || isTransferStopAllowed(network, sIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
-                        nextRoundMaxDep[sIdx] = curMaxDep[sIdx]
-                        nextRoundLabels[sIdx] = curLabels[sIdx]
+            for (i in 0 until nextMarkedCount) {
+                val sIdx = nextMarkedList[i]
+                if (!hasCityRestriction || isTransferStopAllowed(network, sIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
+                    nextRoundMaxDep[sIdx] = curMaxDep[sIdx]
+                    nextRoundLabels[sIdx] = curLabels[sIdx]
+                    if (!nextRoundMarked[sIdx]) {
                         nextRoundMarked[sIdx] = true
+                        nextRoundList[nextRoundCount++] = sIdx
                     }
                 }
-                if (preferTrain && nextMarkedRail!![sIdx]) {
+            }
+            if (preferTrain) {
+                for (i in 0 until nextMarkedRailCount) {
+                    val sIdx = nextMarkedRailList!![i]
                     if (!hasCityRestriction || isTransferStopAllowed(network, sIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
                         nextRoundRailMaxDep!![sIdx] = curRailMaxDep!![sIdx]
                         nextRoundRailLabels!![sIdx] = curRailLabels!![sIdx]
-                        nextRoundMarkedRail!![sIdx] = true
+                        if (!nextRoundRailMarked!![sIdx]) {
+                            nextRoundRailMarked[sIdx] = true
+                            nextRoundRailList!![nextRoundRailCount++] = sIdx
+                        }
                     }
                 }
             }
 
             if (allowWalkingTransfers) {
-                for (sIdx in 0 until stopCount) {
-                    if (nextRoundMarked[sIdx]) {
-                        val depAtS = curMaxDep[sIdx]
-                        val stepAtS = curLabels[sIdx]
-                        if (stepAtS != null && depAtS > bestOriginDepSec - 2700) {
-                            for (neighbor in network.getTransferNeighbors(sIdx)) {
-                                if (hasCityRestriction && !isTransferStopAllowed(network, neighbor.stopIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
-                                    continue
-                                }
-                                val walkDep = depAtS - (neighbor.walkMinutes * 60L).toInt()
-                                if (walkDep > minStartSec && walkDep > nextRoundMaxDep[neighbor.stopIdx] && walkDep > bestOverallDep[neighbor.stopIdx]) {
-                                    nextRoundMaxDep[neighbor.stopIdx] = walkDep
-                                    bestOverallDep[neighbor.stopIdx] = walkDep
+                for (i in 0 until nextMarkedCount) {
+                    val sIdx = nextMarkedList[i]
+                    if (!nextRoundMarked[sIdx]) continue
+                    val depAtS = curMaxDep[sIdx]
+                    val stepAtS = curLabels[sIdx]
+                    if (stepAtS != null && depAtS > bestOriginDepSec - 2700) {
+                        for (neighbor in network.getTransferNeighbors(sIdx)) {
+                            if (!network.stopHasAnyDropOff[neighbor.stopIdx]) continue
+                            if (hasCityRestriction && !isTransferStopAllowed(network, neighbor.stopIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
+                                continue
+                            }
+                            val walkDep = depAtS - (neighbor.walkMinutes * 60L).toInt()
+                            if (walkDep > minStartSec && walkDep > nextRoundMaxDep[neighbor.stopIdx] && walkDep > bestOverallDep[neighbor.stopIdx]) {
+                                nextRoundMaxDep[neighbor.stopIdx] = walkDep
+                                bestOverallDep[neighbor.stopIdx] = walkDep
+                                if (!nextRoundMarked[neighbor.stopIdx]) {
                                     nextRoundMarked[neighbor.stopIdx] = true
-                                    nextRoundLabels[neighbor.stopIdx] = ReverseStep(
-                                        boardStopIdx = neighbor.stopIdx,
-                                        boardSec = walkDep,
-                                        alightStopIdx = sIdx,
-                                        alightSec = depAtS,
-                                        patternId = 0,
-                                        tripIndex = -1,
-                                        serviceDayOffset = 0,
-                                        isWalkTransfer = true,
-                                        walkDistanceMeters = neighbor.distanceMeters,
-                                        usesRail = stepAtS.usesRail,
-                                        next = stepAtS
-                                    )
+                                    nextRoundList[nextRoundCount++] = neighbor.stopIdx
                                 }
+                                nextRoundLabels[neighbor.stopIdx] = ReverseStep(
+                                    boardStopIdx = neighbor.stopIdx,
+                                    boardSec = walkDep,
+                                    alightStopIdx = sIdx,
+                                    alightSec = depAtS,
+                                    patternId = 0,
+                                    tripIndex = -1,
+                                    serviceDayOffset = 0,
+                                    isWalkTransfer = true,
+                                    walkDistanceMeters = neighbor.distanceMeters,
+                                    usesRail = stepAtS.usesRail,
+                                    next = stepAtS
+                                )
                             }
                         }
                     }
+                }
 
-                    if (preferTrain && nextRoundMarkedRail!![sIdx]) {
+                if (preferTrain) {
+                    for (i in 0 until nextMarkedRailCount) {
+                        val sIdx = nextMarkedRailList!![i]
+                        if (!nextRoundRailMarked!![sIdx]) continue
                         val depAtS = curRailMaxDep!![sIdx]
                         val stepAtS = curRailLabels!![sIdx]
                         if (stepAtS != null && depAtS > bestOriginDepSec - 2700) {
                             for (neighbor in network.getTransferNeighbors(sIdx)) {
+                                if (!network.stopHasAnyDropOff[neighbor.stopIdx]) continue
                                 if (hasCityRestriction && !isTransferStopAllowed(network, neighbor.stopIdx, blockedTransferCityNorm, allowedTransferCityNorm)) {
                                     continue
                                 }
@@ -3262,7 +3828,10 @@ class TransitRouteEngine(
                                 if (walkDep > minStartSec && walkDep > nextRoundRailMaxDep!![neighbor.stopIdx] && walkDep > bestRailDep!![neighbor.stopIdx]) {
                                     nextRoundRailMaxDep[neighbor.stopIdx] = walkDep
                                     bestRailDep[neighbor.stopIdx] = walkDep
-                                    nextRoundMarkedRail[neighbor.stopIdx] = true
+                                    if (!nextRoundRailMarked[neighbor.stopIdx]) {
+                                        nextRoundRailMarked[neighbor.stopIdx] = true
+                                        nextRoundRailList!![nextRoundRailCount++] = neighbor.stopIdx
+                                    }
                                     nextRoundRailLabels!![neighbor.stopIdx] = ReverseStep(
                                         boardStopIdx = neighbor.stopIdx,
                                         boardSec = walkDep,
@@ -3283,22 +3852,86 @@ class TransitRouteEngine(
                 }
             }
 
-            var anyTransferAllowed = false
-            for (i in 0 until stopCount) {
-                if (nextRoundMarked[i] || (nextRoundMarkedRail != null && nextRoundMarkedRail[i])) {
-                    anyTransferAllowed = true
-                    break
-                }
+            if (nextRoundCount == 0 && nextRoundRailCount == 0) break
+
+            for (k in 0 until markedCount) {
+                val s = markedList[k]
+                prevMaxArr[s] = NEG_INF_SEC
+                prevLabels[s] = null
+                markedStops[s] = false
             }
-            if (!anyTransferAllowed) break
+            for (k in 0 until nextMarkedCount) {
+                val s = nextMarkedList[k]
+                curMaxDep[s] = NEG_INF_SEC
+                curLabels[s] = null
+                nextMarked[s] = false
+            }
+
+            val oldPrevDep = prevMaxArr
+            val oldPrevLbl = prevLabels
+            val oldPrevMk = markedStops
+            val oldPrevList = markedList
+
+            val oldCurDep = curMaxDep
+            val oldCurLbl = curLabels
+            val oldCurMk = nextMarked
+            val oldCurList = nextMarkedList
 
             prevMaxArr = nextRoundMaxDep
             prevLabels = nextRoundLabels
             markedStops = nextRoundMarked
+            markedList = nextRoundList
+            markedCount = nextRoundCount
+
+            curMaxDep = oldPrevDep
+            curLabels = oldPrevLbl
+            nextMarked = oldPrevMk
+            nextMarkedList = oldPrevList
+
+            nextRoundMaxDep = oldCurDep
+            nextRoundLabels = oldCurLbl
+            nextRoundMarked = oldCurMk
+            nextRoundList = oldCurList
+
             if (preferTrain) {
+                for (k in 0 until markedRailCount) {
+                    val s = markedRailList!![k]
+                    prevRailMaxArr!![s] = NEG_INF_SEC
+                    prevRailLabels!![s] = null
+                    markedRailStops!![s] = false
+                }
+                for (k in 0 until nextMarkedRailCount) {
+                    val s = nextMarkedRailList!![k]
+                    curRailMaxDep!![s] = NEG_INF_SEC
+                    curRailLabels!![s] = null
+                    nextMarkedRail!![s] = false
+                }
+
+                val oldPrevRDep = prevRailMaxArr
+                val oldPrevRLbl = prevRailLabels
+                val oldPrevRMk = markedRailStops
+                val oldPrevRList = markedRailList
+
+                val oldCurRDep = curRailMaxDep
+                val oldCurRLbl = curRailLabels
+                val oldCurRMk = nextMarkedRail
+                val oldCurRList = nextMarkedRailList
+
                 prevRailMaxArr = nextRoundRailMaxDep
                 prevRailLabels = nextRoundRailLabels
-                markedRailStops = nextRoundMarkedRail
+                markedRailStops = nextRoundRailMarked
+                markedRailList = nextRoundRailList
+                markedRailCount = nextRoundRailCount
+
+                curRailMaxDep = oldPrevRDep
+                curRailLabels = oldPrevRLbl
+                nextMarkedRail = oldPrevRMk
+                nextMarkedRailList = oldPrevRList
+
+                nextRoundRailMaxDep = oldCurRDep
+                nextRoundRailLabels = oldCurRLbl
+                nextRoundRailMarked = oldCurRMk
+                nextRoundRailList = oldCurRList
             }
         }
 
