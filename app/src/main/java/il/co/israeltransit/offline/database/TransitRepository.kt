@@ -1,5 +1,6 @@
 package il.co.israeltransit.offline.database
 
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import il.co.israeltransit.offline.ui.OperatorTheme
 import kotlin.math.atan2
@@ -28,7 +29,12 @@ class TransitRepository(
         val destinationName: String = "",
         val originCity: String = "",
         val destinationCity: String = "",
-        val routeDesc: String = ""
+        val routeDesc: String = "",
+        val officeLineId: String = "",
+        val directionCode: String = "",
+        val lineAlternative: String = "",
+        val activeWindow: String = "",
+        val isPrimaryAlt: Boolean = true
     )
 
     data class GroupedTransitLine(
@@ -44,7 +50,8 @@ class TransitRepository(
         val isUrban: Boolean = true,
         val alternativeLabel: String = "",
         val forwardRouteIds: List<String> = listOf(forwardLine.routeId),
-        val backwardRouteIds: List<String> = backwardLine?.let { listOf(it.routeId) } ?: emptyList()
+        val backwardRouteIds: List<String> = backwardLine?.let { listOf(it.routeId) } ?: emptyList(),
+        val isCircular: Boolean = false
     )
 
     data class TransitStop(
@@ -72,7 +79,9 @@ class TransitRepository(
         val departureTime: Int?,
         val stopCode: String = stopId,
         val latitude: Double? = null,
-        val longitude: Double? = null
+        val longitude: Double? = null,
+        val pickupAllowed: Boolean = true,
+        val dropOffAllowed: Boolean = true
     )
 
     data class SavedStopRef(
@@ -93,7 +102,8 @@ class TransitRepository(
         val routeId: String,
         val label: String,
         val stopCount: Int,
-        val differenceSummary: String
+        val differenceSummary: String,
+        val activeWindow: String = ""
     )
 
     data class LineAlternativeOption(
@@ -102,7 +112,9 @@ class TransitRepository(
         val primaryLine: TransitLine,
         val routeIds: List<String>,
         val oppositeRouteIds: List<String>,
-        val differenceSummary: String
+        val differenceSummary: String,
+        val activeWindow: String = "",
+        val isPrimary: Boolean = true
     )
 
     data class LineDetailsContext(
@@ -128,6 +140,7 @@ class TransitRepository(
 
     private data class DirectionBundle(
         val dirCode: String,
+        val altCode: String,
         val primaryLine: TransitLine,
         val lines: List<TransitLine>,
         val normOrig: String,
@@ -337,6 +350,24 @@ class TransitRepository(
             hasStopDesc = hasStopDesc,
             hasPlatformCode = hasPlatformCode
         )
+    }
+
+    private fun hasTableColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
+        return try {
+            db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+                val nameCol = cursor.getColumnIndex("name")
+                if (nameCol >= 0) {
+                    while (cursor.moveToNext()) {
+                        if (cursor.getString(nameCol) == column) {
+                            return true
+                        }
+                    }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun classifyTransportKind(
@@ -685,41 +716,89 @@ class TransitRepository(
         return if (cleaned.isNotEmpty()) cleaned else OperatorTheme.normalizeHebrew(stationName)
     }
 
+    private fun routeSelectColumns(hasV7: Boolean): String {
+        return if (hasV7) {
+            """
+                r.route_id,
+                COALESCE(r.route_short_name, ''),
+                COALESCE(r.route_long_name, ''),
+                COALESCE(r.agency_id, ''),
+                COALESCE(a.agency_name, ''),
+                COALESCE(r.route_type, ''),
+                COALESCE(r.route_desc, ''),
+                COALESCE(r.office_line_id, ''),
+                COALESCE(r.direction_code, ''),
+                COALESCE(r.line_alternative, ''),
+                COALESCE(r.origin_city, ''),
+                COALESCE(r.dest_city, ''),
+                COALESCE(r.active_window, ''),
+                COALESCE(r.is_primary_alt, 1)
+            """.trimIndent()
+        } else {
+            """
+                r.route_id,
+                COALESCE(r.route_short_name, ''),
+                COALESCE(r.route_long_name, ''),
+                COALESCE(r.agency_id, ''),
+                COALESCE(a.agency_name, ''),
+                COALESCE(r.route_type, ''),
+                COALESCE(r.route_desc, '')
+            """.trimIndent()
+        }
+    }
+
+    private fun readTransitLine(cursor: Cursor, hasV7: Boolean): TransitLine {
+        val routeId = cursor.getString(0) ?: ""
+        val shortName = cursor.getString(1) ?: ""
+        val longName = cursor.getString(2) ?: ""
+        val agencyId = cursor.getString(3) ?: ""
+        val agencyName = cursor.getString(4) ?: ""
+        val routeType = cursor.getString(5) ?: ""
+        val routeDesc = if (cursor.columnCount > 6) cursor.getString(6) ?: "" else ""
+
+        val parsed = parseRouteLongName(longName, routeDesc)
+
+        val officeLineId = if (hasV7 && cursor.columnCount > 7) cursor.getString(7) ?: "" else ""
+        val directionCode = if (hasV7 && cursor.columnCount > 8) cursor.getString(8) ?: "" else ""
+        val lineAlternative = if (hasV7 && cursor.columnCount > 9) cursor.getString(9) ?: "" else ""
+        val dbOriginCity = if (hasV7 && cursor.columnCount > 10) cursor.getString(10)?.trim().orEmpty() else ""
+        val dbDestCity = if (hasV7 && cursor.columnCount > 11) cursor.getString(11)?.trim().orEmpty() else ""
+        val activeWindow = if (hasV7 && cursor.columnCount > 12) cursor.getString(12) ?: "" else ""
+        val isPrimaryAlt = if (hasV7 && cursor.columnCount > 13) cursor.getInt(13) != 0 else true
+
+        return TransitLine(
+            routeId = routeId,
+            lineNumber = shortName,
+            name = longName,
+            agencyId = agencyId,
+            agencyName = agencyName,
+            routeType = routeType,
+            originName = parsed.originStation.ifBlank { longName },
+            destinationName = parsed.destStation,
+            originCity = dbOriginCity.ifBlank { parsed.originCity },
+            destinationCity = dbDestCity.ifBlank { parsed.destCity },
+            routeDesc = routeDesc,
+            officeLineId = officeLineId,
+            directionCode = directionCode,
+            lineAlternative = lineAlternative,
+            activeWindow = activeWindow,
+            isPrimaryAlt = isPrimaryAlt
+        )
+    }
+
     private fun queryLines(
-        sql: String,
+        sqlBuilder: (hasV7: Boolean) -> String,
         args: Array<String>
     ): List<TransitLine> {
         val db = databaseProvider.openReadOnly() ?: return emptyList()
 
         return try {
+            val hasV7 = hasTableColumn(db, "routes", "office_line_id")
+            val sql = sqlBuilder(hasV7)
             db.rawQuery(sql, args).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        val routeId = cursor.getString(0) ?: ""
-                        val shortName = cursor.getString(1) ?: ""
-                        val longName = cursor.getString(2) ?: ""
-                        val agencyId = cursor.getString(3) ?: ""
-                        val agencyName = cursor.getString(4) ?: ""
-                        val routeType = cursor.getString(5) ?: ""
-                        val routeDesc = if (cursor.columnCount > 6) cursor.getString(6) ?: "" else ""
-
-                        val parsed = parseRouteLongName(longName, routeDesc)
-
-                        add(
-                            TransitLine(
-                                routeId = routeId,
-                                lineNumber = shortName,
-                                name = longName,
-                                agencyId = agencyId,
-                                agencyName = agencyName,
-                                routeType = routeType,
-                                originName = parsed.originStation.ifBlank { longName },
-                                destinationName = parsed.destStation,
-                                originCity = parsed.originCity,
-                                destinationCity = parsed.destCity,
-                                routeDesc = routeDesc
-                            )
-                        )
+                        add(readTransitLine(cursor, hasV7))
                     }
                 }
             }
@@ -736,25 +815,21 @@ class TransitRepository(
         if (query.isEmpty()) return emptyList()
 
         return queryLines(
-            """
-            SELECT
-                r.route_id,
-                COALESCE(r.route_short_name, ''),
-                COALESCE(r.route_long_name, ''),
-                COALESCE(r.agency_id, ''),
-                COALESCE(a.agency_name, ''),
-                COALESCE(r.route_type, ''),
-                COALESCE(r.route_desc, '')
-            FROM routes r
-            LEFT JOIN agency a ON a.agency_id = r.agency_id
-            WHERE
-                r.route_short_name LIKE ?
-            ORDER BY
-                CASE WHEN r.route_short_name = ? THEN 0 ELSE 1 END,
-                r.route_short_name
-            LIMIT ?
-            """.trimIndent(),
-            arrayOf(
+            sqlBuilder = { hasV7 ->
+                """
+                SELECT
+                    ${routeSelectColumns(hasV7)}
+                FROM routes r
+                LEFT JOIN agency a ON a.agency_id = r.agency_id
+                WHERE
+                    r.route_short_name LIKE ?
+                ORDER BY
+                    CASE WHEN r.route_short_name = ? THEN 0 ELSE 1 END,
+                    r.route_short_name
+                LIMIT ?
+                """.trimIndent()
+            },
+            args = arrayOf(
                 "$query%",
                 query,
                 limit.coerceIn(1, 500).toString()
@@ -784,20 +859,30 @@ class TransitRepository(
         if (cityA.isBlank()) return cityB
         if (cityB.isBlank()) return cityA
 
-        val normA = OperatorTheme.normalizeHebrew(cityA)
-        val normB = OperatorTheme.normalizeHebrew(cityB)
-
-        return if (normA == normB || normA.contains(normB) || normB.contains(normA)) {
+        return if (citiesMatch(cityA, cityB)) {
             cityA
         } else {
             "$cityA ⟷ $cityB"
         }
     }
 
-    private fun alternativeSortKey(line: TransitLine): Pair<Int, String> {
-        val alt = line.routeDesc.split("-", "–").getOrNull(2)?.trim().orEmpty()
-        val isPrimary = alt.isEmpty() || alt == "#" || alt == "0" || alt == "1" || alt == "2"
-        return (if (isPrimary) 0 else 1) to alt
+    private fun resolvedDirectionCode(line: TransitLine): String {
+        return line.directionCode.ifBlank {
+            line.routeDesc.split("-", "–").getOrNull(1)?.trim().orEmpty()
+        }
+    }
+
+    private fun resolvedAlternativeCode(line: TransitLine): String {
+        return line.lineAlternative.ifBlank {
+            line.routeDesc.split("-", "–").getOrNull(2)?.trim().orEmpty()
+        }
+    }
+
+    private fun alternativeSortKey(line: TransitLine): Triple<Int, Int, String> {
+        val primaryRank = if (line.isPrimaryAlt) 0 else 1
+        val alt = resolvedAlternativeCode(line)
+        val isCanonicalSymbol = alt.isEmpty() || alt == "#" || alt == "0" || alt == "1" || alt == "2"
+        return Triple(primaryRank, if (isCanonicalSymbol) 0 else 1, alt)
     }
 
     private fun buildPairedBundles(linesList: List<TransitLine>): List<PairedRouteBundle> {
@@ -806,33 +891,37 @@ class TransitRepository(
 
         val bundleMap = linkedMapOf<String, MutableList<TransitLine>>()
         for (line in linesList) {
-            val dirCode = line.routeDesc.split("-", "–").getOrNull(1)?.trim().orEmpty()
+            val dirCode = resolvedDirectionCode(line)
+            val altCode = resolvedAlternativeCode(line)
             val normOrig = normalizeTerminalName(line.originName)
             val normDest = normalizeTerminalName(line.destinationName)
             val normOrigCity = OperatorTheme.normalizeHebrew(line.originCity)
             val normDestCity = OperatorTheme.normalizeHebrew(line.destinationCity)
-            val key = "$dirCode|$normOrig|$normDest|$normOrigCity|$normDestCity"
+            val key = "$dirCode|$altCode|$normOrig|$normDest|$normOrigCity|$normDestCity"
             bundleMap.getOrPut(key) { mutableListOf() }.add(line)
         }
 
         val bundles = bundleMap.values.map { rawGroup ->
             val sorted = rawGroup.sortedWith(
-                compareBy<TransitLine> { alternativeSortKey(it).first }.thenBy { alternativeSortKey(it).second }
+                compareBy<TransitLine> { alternativeSortKey(it).first }
+                    .thenBy { alternativeSortKey(it).second }
+                    .thenBy { alternativeSortKey(it).third }
             )
             val primary = sorted.first()
-            val dirCode = primary.routeDesc.split("-", "–").getOrNull(1)?.trim().orEmpty()
+            val dirCode = resolvedDirectionCode(primary)
+            val altCode = resolvedAlternativeCode(primary)
             val normOrig = normalizeTerminalName(primary.originName)
             val normDest = normalizeTerminalName(primary.destinationName)
             val cOrig = primary.originCity.ifBlank { if (dirCode == "2") fallbackCityB else fallbackCityA }
             val cDest = primary.destinationCity.ifBlank { if (dirCode == "2") fallbackCityA else fallbackCityB }
             val normOrigCity = OperatorTheme.normalizeHebrew(cOrig)
             val normDestCity = OperatorTheme.normalizeHebrew(cDest)
-            val isIntercity = normOrigCity.isNotBlank() && normDestCity.isNotBlank() &&
-                normOrigCity != normDestCity && !normOrigCity.contains(normDestCity) && !normDestCity.contains(normOrigCity)
-            val isCircular = normOrig.isNotBlank() && normOrig == normDest
+            val isIntercity = normOrigCity.isNotBlank() && normDestCity.isNotBlank() && !citiesMatch(cOrig, cDest)
+            val isCircular = dirCode == "3" || (normOrig.isNotBlank() && normOrig == normDest && dirCode !in setOf("1", "2"))
 
             DirectionBundle(
                 dirCode = dirCode,
+                altCode = altCode,
                 primaryLine = primary,
                 lines = sorted,
                 normOrig = normOrig,
@@ -844,8 +933,9 @@ class TransitRepository(
             )
         }.sortedWith(
             compareBy<DirectionBundle>(
-                { when (it.dirCode) { "1" -> 0; "2" -> 1; else -> 2 } },
                 { alternativeSortKey(it.primaryLine).first },
+                { when (it.dirCode) { "1" -> 0; "2" -> 1; "3" -> 2; else -> 3 } },
+                { alternativeSortKey(it.primaryLine).second },
                 { -it.lines.size }
             )
         )
@@ -854,7 +944,21 @@ class TransitRepository(
         val pairs = mutableListOf<PairedRouteBundle>()
 
         fun matchScore(a: DirectionBundle, b: DirectionBundle): Int {
+            // Circular routes (direction 3) are single-loop and not paired as forward/backward
+            if (a.dirCode == "3" || b.dirCode == "3") return 0
+
+            val bothValidDirs = a.dirCode in setOf("1", "2") && b.dirCode in setOf("1", "2") && a.dirCode != b.dirCode
             val differentDirBonus = if (a.dirCode.isNotEmpty() && b.dirCode.isNotEmpty() && a.dirCode != b.dirCode) 1 else 0
+            val sameAlt = a.altCode.isNotEmpty() && a.altCode == b.altCode
+            val conflictingAlt = a.altCode.isNotEmpty() && b.altCode.isNotEmpty() && a.altCode != b.altCode
+
+            if (bothValidDirs && sameAlt && !a.isCircular && !b.isCircular) {
+                return 450 + if (a.normOrig == b.normDest && a.normDest == b.normOrig) 50 else 0
+            }
+
+            if (conflictingAlt) {
+                return 0
+            }
 
             if (a.normOrig.isNotBlank() && a.normDest.isNotBlank() &&
                 a.normOrig == b.normDest && a.normDest == b.normOrig
@@ -871,7 +975,7 @@ class TransitRepository(
             }
 
             if (!a.isCircular && !b.isCircular &&
-                a.dirCode in setOf("1", "2") && b.dirCode in setOf("1", "2") && a.dirCode != b.dirCode &&
+                bothValidDirs &&
                 ((a.normDest.isNotBlank() && a.normDest == b.normOrig) ||
                     (a.normOrig.isNotBlank() && a.normOrig == b.normDest))
             ) {
@@ -942,33 +1046,35 @@ class TransitRepository(
         }
 
         val whereClause = if (conditions.isNotEmpty()) "WHERE " + conditions.joinToString(" AND ") else ""
+        val sqlFetchLimit = if (cleanCity.isNotEmpty()) {
+            maxOf(limit * 40, 8000)
+        } else {
+            (limit * 10).coerceIn(1, 4000)
+        }
 
         val rawLines = queryLines(
-            """
-            SELECT
-                r.route_id,
-                COALESCE(r.route_short_name, ''),
-                COALESCE(r.route_long_name, ''),
-                COALESCE(r.agency_id, ''),
-                COALESCE(a.agency_name, ''),
-                COALESCE(r.route_type, ''),
-                COALESCE(r.route_desc, '')
-            FROM routes r
-            LEFT JOIN agency a ON a.agency_id = r.agency_id
-            $whereClause
-            ORDER BY
-                CASE WHEN r.route_short_name = ? THEN 0 ELSE 1 END,
-                r.route_short_name,
-                r.route_id
-            LIMIT ?
-            """.trimIndent(),
-            (args + listOf(cleanQuery, (limit * 10).coerceIn(1, 4000).toString())).toTypedArray()
+            sqlBuilder = { hasV7 ->
+                """
+                SELECT
+                    ${routeSelectColumns(hasV7)}
+                FROM routes r
+                LEFT JOIN agency a ON a.agency_id = r.agency_id
+                $whereClause
+                ORDER BY
+                    CASE WHEN r.route_short_name = ? THEN 0 ELSE 1 END,
+                    r.route_short_name,
+                    r.route_id
+                LIMIT ?
+                """.trimIndent()
+            },
+            args = (args + listOf(cleanQuery, sqlFetchLimit.toString())).toTypedArray()
         )
 
         val lineRefGroups = linkedMapOf<String, MutableList<TransitLine>>()
         for (line in rawLines) {
-            val descParts = line.routeDesc.split("-", "–")
-            val lineRef = descParts.getOrNull(0)?.trim().orEmpty()
+            val lineRef = line.officeLineId.ifBlank {
+                line.routeDesc.split("-", "–").getOrNull(0)?.trim().orEmpty()
+            }
 
             val key = if (lineRef.isNotEmpty()) {
                 "${line.agencyId}_${line.lineNumber}_${lineRef}"
@@ -1004,10 +1110,7 @@ class TransitRepository(
                     .ifBlank { backward?.originCity.orEmpty() }
                     .ifBlank { fallbackCityB }
 
-                val normA = OperatorTheme.normalizeHebrew(cityA)
-                val normB = OperatorTheme.normalizeHebrew(cityB)
-                val isUrban = cityA.isNotBlank() && cityB.isNotBlank() &&
-                    (normA == normB || normA.contains(normB) || normB.contains(normA))
+                val isUrban = cityA.isNotBlank() && cityB.isNotBlank() && citiesMatch(cityA, cityB)
 
                 val cityHeader = if (isUrban || cityB.isBlank()) {
                     cityA.ifBlank { cityB }
@@ -1019,7 +1122,10 @@ class TransitRepository(
                     val normCity = OperatorTheme.normalizeHebrew(cleanCity)
                     val normOrigCity = OperatorTheme.normalizeHebrew(cityA)
                     val normDestCity = OperatorTheme.normalizeHebrew(cityB)
-                    val matchesCity = normOrigCity.contains(normCity) || normDestCity.contains(normCity)
+                    val matchesCity = normOrigCity.contains(normCity) ||
+                        normDestCity.contains(normCity) ||
+                        citiesMatch(cityA, cleanCity) ||
+                        citiesMatch(cityB, cleanCity)
                     if (!matchesCity) {
                         continue
                     }
@@ -1039,15 +1145,23 @@ class TransitRepository(
                         isUrban = isUrban,
                         alternativeLabel = "",
                         forwardRouteIds = bundle.forward.routeIds,
-                        backwardRouteIds = bundle.backward?.routeIds ?: emptyList()
+                        backwardRouteIds = bundle.backward?.routeIds ?: emptyList(),
+                        isCircular = bundle.forward.isCircular && backward == null
                     )
                 )
             }
 
             val showAlternativeNumbers = matchingItems.size > 1
             matchingItems.forEachIndexed { idx, item ->
+                val windowNote = item.forwardLine.activeWindow
+                val label = when {
+                    showAlternativeNumbers && windowNote.isNotBlank() -> "חלופה ${idx + 1} ($windowNote)"
+                    showAlternativeNumbers -> "חלופה ${idx + 1}"
+                    item.isCircular -> "קו סיבובי"
+                    else -> ""
+                }
                 result.add(
-                    if (showAlternativeNumbers) item.copy(alternativeLabel = "חלופה ${idx + 1}")
+                    if (label.isNotEmpty()) item.copy(alternativeLabel = label)
                     else item
                 )
             }
@@ -1074,21 +1188,17 @@ class TransitRepository(
 
     fun getLine(routeId: String): TransitLine? {
         return queryLines(
-            """
-            SELECT
-                r.route_id,
-                COALESCE(r.route_short_name, ''),
-                COALESCE(r.route_long_name, ''),
-                COALESCE(r.agency_id, ''),
-                COALESCE(a.agency_name, ''),
-                COALESCE(r.route_type, ''),
-                COALESCE(r.route_desc, '')
-            FROM routes r
-            LEFT JOIN agency a ON a.agency_id = r.agency_id
-            WHERE r.route_id = ?
-            LIMIT 1
-            """.trimIndent(),
-            arrayOf(routeId)
+            sqlBuilder = { hasV7 ->
+                """
+                SELECT
+                    ${routeSelectColumns(hasV7)}
+                FROM routes r
+                LEFT JOIN agency a ON a.agency_id = r.agency_id
+                WHERE r.route_id = ?
+                LIMIT 1
+                """.trimIndent()
+            },
+            args = arrayOf(routeId)
         ).firstOrNull()
     }
 
@@ -1100,32 +1210,49 @@ class TransitRepository(
             oppositeRouteIds = emptyList()
         )
 
-        val lineRef = currentLine.routeDesc.split("-", "–").getOrNull(0)?.trim().orEmpty()
-        val siblingLines = queryLines(
-            """
-            SELECT
-                r.route_id,
-                COALESCE(r.route_short_name, ''),
-                COALESCE(r.route_long_name, ''),
-                COALESCE(r.agency_id, ''),
-                COALESCE(a.agency_name, ''),
-                COALESCE(r.route_type, ''),
-                COALESCE(r.route_desc, '')
-            FROM routes r
-            LEFT JOIN agency a ON a.agency_id = r.agency_id
-            WHERE r.route_short_name = ?
-              AND r.agency_id = ?
-            ORDER BY r.route_id
-            LIMIT 100
-            """.trimIndent(),
-            arrayOf(currentLine.lineNumber, currentLine.agencyId)
-        ).filter { candidate ->
-            if (lineRef.isNotEmpty()) {
-                candidate.routeDesc.split("-", "–").getOrNull(0)?.trim() == lineRef
-            } else {
-                val curHeader = formatCityHeader(currentLine.originCity, currentLine.destinationCity)
-                val candHeader = formatCityHeader(candidate.originCity, candidate.destinationCity)
-                curHeader.isBlank() || candHeader.isBlank() || curHeader == candHeader
+        val authOfficeLineId = currentLine.officeLineId
+        val lineRef = authOfficeLineId.ifBlank {
+            currentLine.routeDesc.split("-", "–").getOrNull(0)?.trim().orEmpty()
+        }
+
+        val siblingLines = if (authOfficeLineId.isNotBlank()) {
+            queryLines(
+                sqlBuilder = { hasV7 ->
+                    """
+                    SELECT
+                        ${routeSelectColumns(hasV7)}
+                    FROM routes r
+                    LEFT JOIN agency a ON a.agency_id = r.agency_id
+                    WHERE r.office_line_id = ?
+                    ORDER BY r.route_id
+                    LIMIT 150
+                    """.trimIndent()
+                },
+                args = arrayOf(authOfficeLineId)
+            )
+        } else {
+            queryLines(
+                sqlBuilder = { hasV7 ->
+                    """
+                    SELECT
+                        ${routeSelectColumns(hasV7)}
+                    FROM routes r
+                    LEFT JOIN agency a ON a.agency_id = r.agency_id
+                    WHERE r.route_short_name = ?
+                      AND r.agency_id = ?
+                    ORDER BY r.route_id
+                    LIMIT 100
+                    """.trimIndent()
+                },
+                args = arrayOf(currentLine.lineNumber, currentLine.agencyId)
+            ).filter { candidate ->
+                if (lineRef.isNotEmpty()) {
+                    candidate.routeDesc.split("-", "–").getOrNull(0)?.trim() == lineRef
+                } else {
+                    val curHeader = formatCityHeader(currentLine.originCity, currentLine.destinationCity)
+                    val candHeader = formatCityHeader(candidate.originCity, candidate.destinationCity)
+                    curHeader.isBlank() || candHeader.isBlank() || curHeader == candHeader
+                }
             }
         }
 
@@ -1138,7 +1265,9 @@ class TransitRepository(
                         primaryLine = currentLine,
                         routeIds = listOf(currentLine.routeId),
                         oppositeRouteIds = emptyList(),
-                        differenceSummary = ""
+                        differenceSummary = "",
+                        activeWindow = currentLine.activeWindow,
+                        isPrimary = currentLine.isPrimaryAlt
                     )
                 ),
                 activeAlternativeIndex = 0,
@@ -1181,14 +1310,26 @@ class TransitRepository(
             }
         }
 
-        fun buildDiffSummary(myStops: List<String>, otherStopsList: List<List<String>>, orig: String, dest: String): String {
-            if (otherStopsList.isEmpty()) return "${myStops.size} תחנות"
+        fun buildDiffSummary(
+            myStops: List<String>,
+            otherStopsList: List<List<String>>,
+            orig: String,
+            dest: String,
+            activeWindow: String
+        ): String {
+            if (otherStopsList.isEmpty()) {
+                return if (activeWindow.isNotBlank()) "$activeWindow • ${myStops.size} תחנות" else "${myStops.size} תחנות"
+            }
             val allOtherStops = otherStopsList.flatten().toSet()
             val uniqueToMe = myStops.filter { it !in allOtherStops }
             val commonToOthers = otherStopsList.firstOrNull()?.filter { it !in myStops.toSet() }.orEmpty()
 
             return buildString {
+                if (activeWindow.isNotBlank()) {
+                    append(activeWindow)
+                }
                 if (orig.isNotBlank() && dest.isNotBlank()) {
+                    if (isNotEmpty()) append(" • ")
                     append("$orig ← $dest")
                 }
                 if (uniqueToMe.isNotEmpty()) {
@@ -1213,7 +1354,8 @@ class TransitRepository(
                 myStops = primaryStops,
                 otherStopsList = otherPrimaryStops,
                 orig = bundle.primaryLine.originName,
-                dest = bundle.primaryLine.destinationName
+                dest = bundle.primaryLine.destinationName,
+                activeWindow = bundle.primaryLine.activeWindow
             )
 
             LineAlternativeOption(
@@ -1222,7 +1364,9 @@ class TransitRepository(
                 primaryLine = bundle.primaryLine,
                 routeIds = bundle.routeIds,
                 oppositeRouteIds = oppBundle?.routeIds ?: emptyList(),
-                differenceSummary = summary
+                differenceSummary = summary,
+                activeWindow = bundle.primaryLine.activeWindow,
+                isPrimary = bundle.primaryLine.isPrimaryAlt
             )
         }
 
@@ -1847,6 +1991,9 @@ class TransitRepository(
         val db = databaseProvider.openReadOnly() ?: return emptyList()
 
         return try {
+            val hasFlags = hasTableColumn(db, "route_pattern_stops", "flags")
+            val flagsColSql = if (hasFlags) ", rps.flags" else ""
+
             db.rawQuery(
                 """
                 SELECT
@@ -1857,7 +2004,7 @@ class TransitRepository(
                     NULL AS departure_time,
                     COALESCE(NULLIF(s.stop_code, ''), s.stop_id) AS real_stop_code,
                     s.stop_lat,
-                    s.stop_lon
+                    s.stop_lon$flagsColSql
                 FROM routes r
                 JOIN route_patterns rp ON rp.route_idx = r.route_idx
                 JOIN route_pattern_stops rps ON rps.pattern_id = rp.pattern_id
@@ -1880,6 +2027,7 @@ class TransitRepository(
             ).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
+                        val flags = if (hasFlags && cursor.columnCount > 8 && !cursor.isNull(8)) cursor.getInt(8) else 3
                         add(
                             RouteStop(
                                 stopId = cursor.getString(0) ?: "",
@@ -1889,7 +2037,9 @@ class TransitRepository(
                                 departureTime = if (cursor.isNull(4)) null else cursor.getInt(4),
                                 stopCode = cursor.getString(5) ?: "",
                                 latitude = if (cursor.isNull(6)) null else cursor.getDouble(6),
-                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7)
+                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7),
+                                pickupAllowed = (flags and 1) != 0,
+                                dropOffAllowed = (flags and 2) != 0
                             )
                         )
                     }
@@ -1908,6 +2058,9 @@ class TransitRepository(
         val db = databaseProvider.openReadOnly() ?: return emptyList()
 
         return try {
+            val hasFlags = hasTableColumn(db, "route_pattern_stops", "flags")
+            val flagsColSql = if (hasFlags) ", rps.flags" else ""
+
             db.rawQuery(
                 """
                 SELECT
@@ -1918,7 +2071,7 @@ class TransitRepository(
                     NULL AS departure_time,
                     COALESCE(NULLIF(s.stop_code, ''), s.stop_id) AS real_stop_code,
                     s.stop_lat,
-                    s.stop_lon
+                    s.stop_lon$flagsColSql
                 FROM route_pattern_stops rps
                 JOIN stops s ON s.stop_idx = rps.stop_idx
                 WHERE rps.pattern_id = ?
@@ -1932,6 +2085,7 @@ class TransitRepository(
             ).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
+                        val flags = if (hasFlags && cursor.columnCount > 8 && !cursor.isNull(8)) cursor.getInt(8) else 3
                         add(
                             RouteStop(
                                 stopId = cursor.getString(0) ?: "",
@@ -1941,7 +2095,9 @@ class TransitRepository(
                                 departureTime = if (cursor.isNull(4)) null else cursor.getInt(4),
                                 stopCode = cursor.getString(5) ?: "",
                                 latitude = if (cursor.isNull(6)) null else cursor.getDouble(6),
-                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7)
+                                longitude = if (cursor.isNull(7)) null else cursor.getDouble(7),
+                                pickupAllowed = (flags and 1) != 0,
+                                dropOffAllowed = (flags and 2) != 0
                             )
                         )
                     }
@@ -1955,8 +2111,8 @@ class TransitRepository(
     }
 
     /**
-     * קריאה בטוחה של תוואי כביש אמיתי (shapes) במידה ויימצא בעתיד בקובץ הנתונים.
-     * במבנה הנוכחי ללא טבלאות shapes הפונקציה מחזירה רשימה ריקה ללא שגיאות.
+     * קריאת תוואי כביש אמיתי של מסלול מתוך טבלאות pattern_shapes + shape_geoms הדחוסות (v7),
+     * עם תאימות אחורה למבנה shapes רגיל במידה ויופיע.
      */
     fun getShapeCoordinatesForPattern(patternId: Int): List<Pair<Double, Double>> {
         if (patternId <= 0) return emptyList()
@@ -1967,6 +2123,27 @@ class TransitRepository(
             db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
                 while (c.moveToNext()) {
                     c.getString(0)?.let { tables.add(it.lowercase()) }
+                }
+            }
+
+            if ("pattern_shapes" in tables && "shape_geoms" in tables) {
+                db.rawQuery(
+                    """
+                    SELECT sg.geom
+                    FROM pattern_shapes ps
+                    JOIN shape_geoms sg ON sg.shape_idx = ps.shape_idx
+                    WHERE ps.pattern_id = ?
+                    LIMIT 1
+                    """.trimIndent(),
+                    arrayOf(patternId.toString())
+                ).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) {
+                        val blob = c.getBlob(0)
+                        if (blob != null && blob.isNotEmpty()) {
+                            val decoded = TransitV6Codec.decodeShapeBlob(blob)
+                            if (decoded.size >= 2) return decoded
+                        }
+                    }
                 }
             }
 
@@ -2081,6 +2258,7 @@ class TransitRepository(
 
         return try {
             val schema = getStopsSchemaInfo(db)
+            val hasV7 = hasTableColumn(db, "routes", "office_line_id")
             val stopFilterSql = if (schema.hasParentStation) {
                 "(target.stop_id = ? OR target.parent_station = ?)"
             } else {
@@ -2096,13 +2274,7 @@ class TransitRepository(
             db.rawQuery(
                 """
                 SELECT DISTINCT
-                    r.route_id,
-                    COALESCE(r.route_short_name, ''),
-                    COALESCE(r.route_long_name, ''),
-                    COALESCE(r.agency_id, ''),
-                    COALESCE(a.agency_name, ''),
-                    COALESCE(r.route_type, ''),
-                    COALESCE(r.route_desc, '')
+                    ${routeSelectColumns(hasV7)}
                 FROM stops target
                 JOIN route_pattern_stops rps ON rps.stop_idx = target.stop_idx
                 JOIN route_patterns rp ON rp.pattern_id = rps.pattern_id
@@ -2115,31 +2287,13 @@ class TransitRepository(
             ).use { cursor ->
                 val lines = mutableListOf<TransitLine>()
                 while (cursor.moveToNext()) {
-                    val longName = cursor.getString(2) ?: ""
-                    val routeDesc = cursor.getString(6) ?: ""
-                    val parsed = parseRouteLongName(longName, routeDesc)
-
-                    lines.add(
-                        TransitLine(
-                            routeId = cursor.getString(0) ?: "",
-                            lineNumber = cursor.getString(1) ?: "",
-                            name = longName,
-                            agencyId = cursor.getString(3) ?: "",
-                            agencyName = cursor.getString(4) ?: "",
-                            routeType = cursor.getString(5) ?: "",
-                            originName = parsed.originStation.ifBlank { longName },
-                            destinationName = parsed.destStation,
-                            originCity = parsed.originCity,
-                            destinationCity = parsed.destCity,
-                            routeDesc = routeDesc
-                        )
-                    )
+                    lines.add(readTransitLine(cursor, hasV7))
                 }
 
                 lines.sortedWith(
                     compareBy<TransitLine> { line ->
                         val isUrban = line.originCity.isNotBlank() && line.destinationCity.isNotBlank() &&
-                                OperatorTheme.normalizeHebrew(line.originCity) == OperatorTheme.normalizeHebrew(line.destinationCity)
+                            citiesMatch(line.originCity, line.destinationCity)
                         if (isUrban) 0 else 1
                     }.thenBy { it.lineNumber.toIntOrNull() ?: Int.MAX_VALUE }
                      .thenBy { it.lineNumber }
