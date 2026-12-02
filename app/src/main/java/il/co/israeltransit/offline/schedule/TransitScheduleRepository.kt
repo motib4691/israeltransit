@@ -235,7 +235,7 @@ class TransitScheduleRepository(
                     val flags = if (cursor.isNull(10)) 3 else cursor.getInt(10)
                     val pickupAllowed = (flags and 1) != 0
                     val dropOffAllowed = (flags and 2) != 0
-                    if (!pickupAllowed) continue
+                    if (!routeIdFilter.isNullOrBlank() && !pickupAllowed) continue
 
                     val patternId = cursor.getInt(0)
                     val tripCount = cursor.getInt(8)
@@ -523,9 +523,9 @@ class TransitScheduleRepository(
                         activeRoutes.add(hit.routeId)
                         if (hit.pickupAllowed) {
                             pickupActiveRoutes.add(hit.routeId)
-                            if (!depAt.isBefore(now)) {
-                                timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
-                            }
+                        }
+                        if (!depAt.isBefore(now)) {
+                            timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
                         }
                     }
 
@@ -534,9 +534,9 @@ class TransitScheduleRepository(
                         activeRoutes.add(hit.routeId)
                         if (hit.pickupAllowed) {
                             pickupActiveRoutes.add(hit.routeId)
-                            if (!depAt.isBefore(now)) {
-                                timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
-                            }
+                        }
+                        if (!depAt.isBefore(now)) {
+                            timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
                         }
                     }
                 }
