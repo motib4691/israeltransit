@@ -33,12 +33,16 @@ class TransitScheduleRepository(
         val serviceDate: LocalDate,
         val departureAt: LocalDateTime,
         val isLastFridayTrip: Boolean = false,
-        val isFirstSaturdayTrip: Boolean = false
+        val isFirstSaturdayTrip: Boolean = false,
+        val pickupAllowed: Boolean = true,
+        val dropOffAllowed: Boolean = true,
+        val patternId: Int = 0
     )
 
     data class LineStopStatus(
         val isActiveToday: Boolean,
-        val upcomingMinutes: List<Long>
+        val upcomingMinutes: List<Long>,
+        val isDropOffOnlyAtStop: Boolean = false
     )
 
     data class LineNextDepartureInfo(
@@ -48,7 +52,8 @@ class TransitScheduleRepository(
         val nextTripId: String?,
         val isTomorrow: Boolean,
         val nextDayOfWeek: DayOfWeek?,
-        val nextRouteId: String? = null
+        val nextRouteId: String? = null,
+        val nextPatternId: Int? = null
     )
 
     private data class StopPatternHit(
@@ -61,7 +66,9 @@ class TransitScheduleRepository(
         val stopName: String,
         val stopSeqZeroBased: Int,
         val tripCount: Int,
-        val schedule: TransitV6Codec.DecodedSchedule
+        val schedule: TransitV6Codec.DecodedSchedule,
+        val pickupAllowed: Boolean = true,
+        val dropOffAllowed: Boolean = true
     )
 
     private data class RoutePatternData(
@@ -72,16 +79,18 @@ class TransitScheduleRepository(
         val agencyName: String,
         val stopSeqZeroBased: Int,
         val tripCount: Int,
-        val schedule: TransitV6Codec.DecodedSchedule
+        val schedule: TransitV6Codec.DecodedSchedule,
+        val pickupAllowed: Boolean = true,
+        val dropOffAllowed: Boolean = true
     )
 
-    private fun hasParentStationColumn(db: SQLiteDatabase): Boolean {
+    private fun hasTableColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
         return try {
-            db.rawQuery("PRAGMA table_info(stops)", null).use { cursor ->
+            db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
                 val nameCol = cursor.getColumnIndex("name")
                 if (nameCol >= 0) {
                     while (cursor.moveToNext()) {
-                        if (cursor.getString(nameCol) == "parent_station") {
+                        if (cursor.getString(nameCol) == column) {
                             return true
                         }
                     }
@@ -91,6 +100,14 @@ class TransitScheduleRepository(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun hasParentStationColumn(db: SQLiteDatabase): Boolean {
+        return hasTableColumn(db, "stops", "parent_station")
+    }
+
+    private fun hasPatternStopFlagsColumn(db: SQLiteDatabase): Boolean {
+        return hasTableColumn(db, "route_pattern_stops", "flags")
     }
 
     private fun safeDecodeSchedule(tripCount: Int, blob: ByteArray?): TransitV6Codec.DecodedSchedule? {
@@ -175,8 +192,10 @@ class TransitScheduleRepository(
 
         try {
             val hasParent = hasParentStationColumn(db)
+            val hasFlags = hasPatternStopFlagsColumn(db)
             val stopFilterSql = if (hasParent) "(s.stop_id = ? OR s.parent_station = ?)" else "s.stop_id = ?"
             val routeFilterSql = if (!routeIdFilter.isNullOrBlank()) " AND r.route_id = ?" else ""
+            val flagsSql = if (hasFlags) "COALESCE(rps.flags, 3)" else "3"
 
             val queryArgs = buildList {
                 add(stopId)
@@ -200,7 +219,8 @@ class TransitScheduleRepository(
                     COALESCE(s.stop_name, ''),
                     rps.stop_sequence,
                     ps.trip_count,
-                    ps.trips_blob
+                    ps.trips_blob,
+                    $flagsSql
                 FROM stops s
                 JOIN route_pattern_stops rps ON rps.stop_idx = s.stop_idx
                 JOIN route_patterns rp ON rp.pattern_id = rps.pattern_id
@@ -212,6 +232,11 @@ class TransitScheduleRepository(
                 queryArgs
             ).use { cursor ->
                 while (cursor.moveToNext()) {
+                    val flags = if (cursor.isNull(10)) 3 else cursor.getInt(10)
+                    val pickupAllowed = (flags and 1) != 0
+                    val dropOffAllowed = (flags and 2) != 0
+                    if (!pickupAllowed) continue
+
                     val patternId = cursor.getInt(0)
                     val tripCount = cursor.getInt(8)
                     val schedule = scheduleCache.getOrPut(patternId) {
@@ -235,7 +260,9 @@ class TransitScheduleRepository(
                             stopName = cursor.getString(6) ?: "",
                             stopSeqZeroBased = (cursor.getInt(7) - 1).coerceAtLeast(0),
                             tripCount = tripCount,
-                            schedule = schedule
+                            schedule = schedule,
+                            pickupAllowed = pickupAllowed,
+                            dropOffAllowed = dropOffAllowed
                         )
                     )
                 }
@@ -332,7 +359,10 @@ class TransitScheduleRepository(
                         departureSeconds = item.depSec,
                         arrivalSeconds = item.arrSec,
                         serviceDate = item.serviceDate,
-                        departureAt = item.departureAt
+                        departureAt = item.departureAt,
+                        pickupAllowed = item.hit.pickupAllowed,
+                        dropOffAllowed = item.hit.dropOffAllowed,
+                        patternId = item.hit.patternId
                     )
                 )
             }
@@ -390,12 +420,15 @@ class TransitScheduleRepository(
         val db = databaseProvider.openReadOnly() ?: return emptyMap()
 
         val activeRoutes = mutableSetOf<String>()
+        val pickupActiveRoutes = mutableSetOf<String>()
         val timesByRoute = mutableMapOf<String, MutableList<LocalDateTime>>()
 
         try {
             val hasParent = hasParentStationColumn(db)
+            val hasFlags = hasPatternStopFlagsColumn(db)
             val stopFilterSql = if (hasParent) "(s.stop_id = ? OR s.parent_station = ?)" else "s.stop_id = ?"
             val stopArgs = if (hasParent) arrayOf(stopId, stopId) else arrayOf(stopId)
+            val flagsSql = if (hasFlags) "COALESCE(rps.flags, 3)" else "3"
 
             val hits = mutableListOf<StopPatternHit>()
             val scheduleCache = HashMap<Int, TransitV6Codec.DecodedSchedule?>()
@@ -408,7 +441,8 @@ class TransitScheduleRepository(
                     r.route_id,
                     rps.stop_sequence,
                     ps.trip_count,
-                    ps.trips_blob
+                    ps.trips_blob,
+                    $flagsSql
                 FROM stops s
                 JOIN route_pattern_stops rps ON rps.stop_idx = s.stop_idx
                 JOIN route_patterns rp ON rp.pattern_id = rps.pattern_id
@@ -421,6 +455,10 @@ class TransitScheduleRepository(
                 while (cursor.moveToNext()) {
                     val patternId = cursor.getInt(0)
                     val tripCount = cursor.getInt(3)
+                    val flags = if (cursor.isNull(5)) 3 else cursor.getInt(5)
+                    val pickupAllowed = (flags and 1) != 0
+                    val dropOffAllowed = (flags and 2) != 0
+
                     val schedule = scheduleCache.getOrPut(patternId) {
                         val decoded = safeDecodeSchedule(tripCount, cursor.getBlob(4))
                         if (decoded != null) {
@@ -442,7 +480,9 @@ class TransitScheduleRepository(
                             stopName = "",
                             stopSeqZeroBased = (cursor.getInt(2) - 1).coerceAtLeast(0),
                             tripCount = tripCount,
-                            schedule = schedule
+                            schedule = schedule,
+                            pickupAllowed = pickupAllowed,
+                            dropOffAllowed = dropOffAllowed
                         )
                     )
                 }
@@ -481,16 +521,22 @@ class TransitScheduleRepository(
                         val effectiveSec = toServiceDaySeconds(rawDepSec)
                         val depAt = serviceDate.atStartOfDay().plusSeconds(effectiveSec.toLong())
                         activeRoutes.add(hit.routeId)
-                        if (!depAt.isBefore(now)) {
-                            timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
+                        if (hit.pickupAllowed) {
+                            pickupActiveRoutes.add(hit.routeId)
+                            if (!depAt.isBefore(now)) {
+                                timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
+                            }
                         }
                     }
 
                     if (inTomorrow && rawDepSec in 0..14399) {
                         val depAt = nextDate.atStartOfDay().plusSeconds(rawDepSec.toLong())
                         activeRoutes.add(hit.routeId)
-                        if (!depAt.isBefore(now)) {
-                            timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
+                        if (hit.pickupAllowed) {
+                            pickupActiveRoutes.add(hit.routeId)
+                            if (!depAt.isBefore(now)) {
+                                timesByRoute.getOrPut(hit.routeId) { mutableListOf() }.add(depAt)
+                            }
                         }
                     }
                 }
@@ -506,7 +552,11 @@ class TransitScheduleRepository(
                 .sorted()
                 .take(3)
                 .map { Duration.between(now, it).toMinutes().coerceAtLeast(0) }
-            result[routeId] = LineStopStatus(isActiveToday = true, upcomingMinutes = minutes)
+            result[routeId] = LineStopStatus(
+                isActiveToday = true,
+                upcomingMinutes = minutes,
+                isDropOffOnlyAtStop = routeId !in pickupActiveRoutes
+            )
         }
         return result
     }
@@ -541,6 +591,9 @@ class TransitScheduleRepository(
         val activeServices = TransitV6Codec.loadActiveServiceIndices(db, effectiveDate)
         if (activeServices.isEmpty()) return emptyList()
 
+        val hasFlags = hasPatternStopFlagsColumn(db)
+        val flagsSql = if (hasFlags) "COALESCE(rps.flags, 3)" else "3"
+
         val placeholders = cleanIds.joinToString(",") { "?" }
         val patternDataList = mutableListOf<RoutePatternData>()
         val neededProfiles = HashSet<Int>()
@@ -555,7 +608,8 @@ class TransitScheduleRepository(
                 COALESCE(a.agency_name, ''),
                 rps.stop_sequence,
                 ps.trip_count,
-                ps.trips_blob
+                ps.trips_blob,
+                $flagsSql
             FROM routes r
             JOIN route_patterns rp ON rp.route_idx = r.route_idx
             JOIN pattern_schedules ps ON ps.pattern_id = rp.pattern_id
@@ -574,7 +628,8 @@ class TransitScheduleRepository(
                 COALESCE(a.agency_name, ''),
                 1 AS stop_sequence,
                 ps.trip_count,
-                ps.trips_blob
+                ps.trips_blob,
+                3 AS flags
             FROM routes r
             JOIN route_patterns rp ON rp.route_idx = r.route_idx
             JOIN pattern_schedules ps ON ps.pattern_id = rp.pattern_id
@@ -593,6 +648,10 @@ class TransitScheduleRepository(
             while (cursor.moveToNext()) {
                 val patternId = cursor.getInt(0)
                 val tripCount = cursor.getInt(6)
+                val flags = if (cursor.isNull(8)) 3 else cursor.getInt(8)
+                val pickupAllowed = (flags and 1) != 0
+                val dropOffAllowed = (flags and 2) != 0
+
                 val decoded = safeDecodeSchedule(tripCount, cursor.getBlob(7)) ?: continue
                 for (pId in decoded.profileIds) {
                     neededProfiles.add(pId)
@@ -606,7 +665,9 @@ class TransitScheduleRepository(
                         agencyName = cursor.getString(4) ?: "",
                         stopSeqZeroBased = (cursor.getInt(5) - 1).coerceAtLeast(0),
                         tripCount = tripCount,
-                        schedule = decoded
+                        schedule = decoded,
+                        pickupAllowed = pickupAllowed,
+                        dropOffAllowed = dropOffAllowed
                     )
                 )
             }
@@ -669,7 +730,10 @@ class TransitScheduleRepository(
                 departureSeconds = item.serviceDepSec,
                 arrivalSeconds = item.arrSec,
                 serviceDate = displayDate,
-                departureAt = displayDate.atStartOfDay().plusSeconds(item.serviceDepSec.toLong())
+                departureAt = displayDate.atStartOfDay().plusSeconds(item.serviceDepSec.toLong()),
+                pickupAllowed = item.pData.pickupAllowed,
+                dropOffAllowed = item.pData.dropOffAllowed,
+                patternId = item.pData.patternId
             )
         }
 
@@ -784,7 +848,8 @@ class TransitScheduleRepository(
             nextTripId = null,
             isTomorrow = false,
             nextDayOfWeek = null,
-            nextRouteId = null
+            nextRouteId = null,
+            nextPatternId = null
         )
         if (cleanIds.isEmpty()) return emptyResult
 
@@ -814,7 +879,8 @@ class TransitScheduleRepository(
                     nextTripId = nextToday.tripId,
                     isTomorrow = false,
                     nextDayOfWeek = serviceToday.dayOfWeek,
-                    nextRouteId = nextToday.routeId
+                    nextRouteId = nextToday.routeId,
+                    nextPatternId = nextToday.patternId
                 )
             }
 
@@ -838,7 +904,8 @@ class TransitScheduleRepository(
                         nextTripId = firstFuture.tripId,
                         isTomorrow = (offset == 1L),
                         nextDayOfWeek = futureDate.dayOfWeek,
-                        nextRouteId = firstFuture.routeId
+                        nextRouteId = firstFuture.routeId,
+                        nextPatternId = firstFuture.patternId
                     )
                 }
             }
@@ -850,7 +917,8 @@ class TransitScheduleRepository(
                 nextTripId = null,
                 isTomorrow = false,
                 nextDayOfWeek = null,
-                nextRouteId = null
+                nextRouteId = null,
+                nextPatternId = null
             )
         } finally {
             db.close()
