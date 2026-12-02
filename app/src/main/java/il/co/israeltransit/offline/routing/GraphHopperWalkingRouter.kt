@@ -43,6 +43,7 @@ class GraphHopperWalkingRouter(context: Context) {
         private var cachedGraphPath: String? = null
         private var cachedPropertiesTimestamp: Long = 0L
         private var cachedProfileName: String = "foot"
+        private var cachedLoadFailed: Boolean = false
     }
 
     fun isAvailable(): Boolean {
@@ -245,7 +246,7 @@ class GraphHopperWalkingRouter(context: Context) {
         if (!mapStorage.isWalkingGraphAvailable()) return null
         val graphDir = mapStorage.getGraphHopperDirectory()
         val propertiesFile = File(graphDir, "properties")
-        val propsModified = if (propertiesFile.isFile) propertiesFile.lastModified() else 0L
+        val propsModified = if (propertiesFile.isFile) propertiesFile.lastModified() else graphDir.lastModified()
         val path = graphDir.absolutePath
 
         synchronized(lock) {
@@ -257,11 +258,19 @@ class GraphHopperWalkingRouter(context: Context) {
                 return existing to cachedProfileName
             }
 
+            if (cachedLoadFailed &&
+                cachedGraphPath == path &&
+                cachedPropertiesTimestamp == propsModified
+            ) {
+                return null
+            }
+
             try {
                 existing?.close()
             } catch (_: Exception) {
             }
             cachedHopper = null
+            cachedLoadFailed = false
 
             val props = readProperties(propertiesFile)
             val specs = parseProfileSpecs(props)
@@ -274,6 +283,7 @@ class GraphHopperWalkingRouter(context: Context) {
                     cachedGraphPath = path
                     cachedPropertiesTimestamp = propsModified
                     cachedProfileName = spec.name
+                    cachedLoadFailed = false
                     return candidate to spec.name
                 } catch (_: Throwable) {
                     try {
@@ -284,8 +294,9 @@ class GraphHopperWalkingRouter(context: Context) {
             }
 
             cachedHopper = null
-            cachedGraphPath = null
-            cachedPropertiesTimestamp = 0L
+            cachedGraphPath = path
+            cachedPropertiesTimestamp = propsModified
+            cachedLoadFailed = true
             return null
         }
     }
