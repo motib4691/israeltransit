@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.DayOfWeek
 import java.util.zip.GZIPInputStream
+import java.util.zip.InflaterInputStream
 import java.time.LocalDate
 
 class TransitDatabase(context: Context) {
@@ -36,7 +37,7 @@ class TransitDatabase(context: Context) {
         private const val BACKUP_NAME = "israel-transit.backup"
         private const val MINIMUM_DATABASE_SIZE = 100L
         private const val BUFFER_SIZE = 64 * 1024
-        const val SUPPORTED_FORMAT_VERSION = 6
+        const val SUPPORTED_FORMAT_VERSION = 7
         private val importLock = Any()
     }
 
@@ -421,7 +422,10 @@ object TransitV6Codec {
         "route_patterns",
         "route_pattern_stops",
         "timing_profiles",
-        "pattern_schedules"
+        "pattern_schedules",
+        "shape_geoms",
+        "pattern_shapes",
+        "fare_tiers"
     )
 
     class DecodedProfile(
@@ -531,6 +535,50 @@ object TransitV6Codec {
             prevStart = curStart
         }
         return DecodedSchedule(startSecs, serviceIndices, profileIds, headsignIndices)
+    }
+
+    fun decodeShapeBlob(blob: ByteArray): List<Pair<Double, Double>> {
+        if (blob.isEmpty()) return emptyList()
+        val mode = blob[0].toInt() and 0xFF
+        val payload: ByteArray
+        var pos: Int
+        when (mode) {
+            0 -> {
+                payload = blob
+                pos = 1
+            }
+            1 -> {
+                payload = ByteArrayInputStream(blob, 1, blob.size - 1).use { bis ->
+                    InflaterInputStream(bis).use { it.readBytes() }
+                }
+                pos = 0
+            }
+            else -> return emptyList()
+        }
+        if (pos >= payload.size) return emptyList()
+
+        val pCount = readUvarint(payload, pos)
+        val count = (pCount shr 32).toInt()
+        pos = pCount.toInt()
+        if (count <= 0) return emptyList()
+
+        val points = ArrayList<Pair<Double, Double>>(count)
+        var curLat = 0
+        var curLon = 0
+        for (i in 0 until count) {
+            val pLat = readSvarint(payload, pos)
+            val dLat = (pLat shr 32).toInt()
+            pos = pLat.toInt()
+
+            val pLon = readSvarint(payload, pos)
+            val dLon = (pLon shr 32).toInt()
+            pos = pLon.toInt()
+
+            curLat += dLat
+            curLon += dLon
+            points.add((curLat / 100000.0) to (curLon / 100000.0))
+        }
+        return points
     }
 
     fun toDateInt(date: LocalDate): Int {
