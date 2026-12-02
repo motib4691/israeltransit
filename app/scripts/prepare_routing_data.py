@@ -20,7 +20,7 @@ def get_format_version(conn, existing_tables):
         return 0
 
 
-def validate_v6_database(conn, existing_tables):
+def validate_v6_database(conn, existing_tables, format_version=6):
     required_v6_tables = {
         "agency",
         "routes",
@@ -34,10 +34,17 @@ def validate_v6_database(conn, existing_tables):
         "pattern_schedules",
     }
 
+    if format_version >= 7:
+        required_v6_tables |= {
+            "shape_geoms",
+            "pattern_shapes",
+            "fare_tiers",
+        }
+
     missing = required_v6_tables - existing_tables
     if missing:
         raise RuntimeError(
-            "Missing required v6 tables: " + ", ".join(sorted(missing))
+            "Missing required compact transit tables: " + ", ".join(sorted(missing))
         )
 
     required_stop_cols = {
@@ -64,11 +71,26 @@ def validate_v6_database(conn, existing_tables):
         "route_type",
         "route_desc",
     }
+    if format_version >= 7:
+        required_route_cols |= {
+            "office_line_id",
+            "direction_code",
+            "line_alternative",
+            "origin_city",
+            "dest_city",
+            "active_window",
+            "is_primary_alt",
+        }
     routes_cols = table_columns(conn, "routes")
     if not required_route_cols.issubset(routes_cols):
-        raise RuntimeError("The routes table is missing required v6 columns.")
+        raise RuntimeError("The routes table is missing required columns.")
 
-    print("Detected v6 compact transit database. Ensuring indexes...")
+    if format_version >= 7:
+        rps_cols = table_columns(conn, "route_pattern_stops")
+        if "flags" not in rps_cols:
+            raise RuntimeError("The route_pattern_stops table is missing the flags column.")
+
+    print(f"Detected v{max(format_version, 6)} compact transit database. Ensuring indexes...")
 
     v6_indexes = [
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_stops_stop_id ON stops(stop_id)",
@@ -82,11 +104,16 @@ def validate_v6_database(conn, existing_tables):
         "CREATE INDEX IF NOT EXISTS idx_calendar_dates_range ON calendar(start_date, end_date)",
     ]
 
+    if "office_line_id" in routes_cols:
+        v6_indexes.append(
+            "CREATE INDEX IF NOT EXISTS idx_routes_office_line ON routes(office_line_id)"
+        )
+
     for statement in v6_indexes:
         conn.execute(statement)
     conn.commit()
 
-    print("Validating v6 routing and schedule data...")
+    print("Validating compact routing and schedule data...")
 
     pattern_count = conn.execute(
         "SELECT COUNT(*) FROM route_patterns"
@@ -108,7 +135,7 @@ def validate_v6_database(conn, existing_tables):
     ).fetchone()[0]
 
     if pattern_count == 0 or schedule_count == 0:
-        raise RuntimeError("No routing patterns or schedules found in v6 database.")
+        raise RuntimeError("No routing patterns or schedules found in compact database.")
 
     missing_schedules = conn.execute("""
         SELECT COUNT(*)
@@ -134,12 +161,34 @@ def validate_v6_database(conn, existing_tables):
             f"{missing_stops:,} pattern stop entries reference missing stops."
         )
 
+    shape_count = 0
+    if format_version >= 7:
+        missing_shapes = conn.execute("""
+            SELECT COUNT(*)
+            FROM pattern_shapes ps
+            LEFT JOIN shape_geoms sg
+                ON sg.shape_idx = ps.shape_idx
+            WHERE sg.shape_idx IS NULL
+        """).fetchone()[0]
+        if missing_shapes:
+            raise RuntimeError(
+                f"{missing_shapes:,} pattern_shapes entries reference missing shape_geoms."
+            )
+
+        fare_count = conn.execute("SELECT COUNT(*) FROM fare_tiers").fetchone()[0]
+        if fare_count == 0:
+            raise RuntimeError("No fare_tiers rows found in v7 database.")
+
+        shape_count = conn.execute("SELECT COUNT(*) FROM shape_geoms").fetchone()[0]
+
     print("")
-    print("v6 routing validation completed.")
+    print(f"v{max(format_version, 6)} routing validation completed.")
     print(f"Stops: {stop_count:,}")
     print(f"Routes: {route_count:,}")
     print(f"Patterns: {pattern_count:,}")
     print(f"Timing profiles: {profile_count:,}")
+    if format_version >= 7:
+        print(f"Shapes: {shape_count:,}")
     print(f"Trips: {total_trips:,}")
 
 
@@ -164,7 +213,7 @@ def prepare_database(db_path):
             "pattern_schedules" in existing_tables
             and "timing_profiles" in existing_tables
         ):
-            validate_v6_database(conn, existing_tables)
+            validate_v6_database(conn, existing_tables, format_version)
             return
 
         required_tables = {
