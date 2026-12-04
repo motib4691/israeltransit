@@ -67,6 +67,57 @@ class AddressSearchRepository(context: Context) {
         }
     }
 
+    fun getCitiesWithCoordinates(limit: Int = 1500): List<AddressResult> {
+        val db = openReadOnly() ?: return emptyList()
+        return try {
+            db.rawQuery(
+                """
+                SELECT name, kind, lat, lon
+                FROM places
+                WHERE kind IN ('city', 'town', 'village')
+                  AND name IS NOT NULL AND TRIM(name) != ''
+                  AND lat IS NOT NULL AND lon IS NOT NULL
+                ORDER BY
+                    CASE kind WHEN 'city' THEN 0 WHEN 'town' THEN 1 ELSE 2 END,
+                    name
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf(limit.coerceIn(1, 5000).toString())
+            ).use { cursor ->
+                val list = mutableListOf<AddressResult>()
+                val seen = HashSet<String>()
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    val kind = cursor.getString(1) ?: ""
+                    val lat = cursor.getDouble(2)
+                    val lon = cursor.getDouble(3)
+                    if (!lat.isFinite() || !lon.isFinite() || (lat == 0.0 && lon == 0.0)) continue
+                    val key = TransitRepository.normalizePunctuationRaw(name)
+                    if (!seen.add(key)) continue
+                    val subtitle = when (kind) {
+                        "city" -> "עיר"
+                        "town" -> "עיר / יישוב"
+                        else -> "יישוב / כפר"
+                    }
+                    list.add(
+                        AddressResult(
+                            title = name,
+                            subtitle = subtitle,
+                            latitude = lat,
+                            longitude = lon,
+                            kind = ResultKind.CITY
+                        )
+                    )
+                }
+                list
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            db.close()
+        }
+    }
+
     private fun sqlStrippedExpr(col: String): String {
         return "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE($col, 'י', ''), 'ו', ''), '\"', ''), '''', ''), '״', ''), '׳', ''))"
     }
