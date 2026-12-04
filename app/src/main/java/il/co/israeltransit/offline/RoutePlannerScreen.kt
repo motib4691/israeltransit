@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +64,8 @@ import il.co.israeltransit.offline.ui.TransitLineBadge
 import il.co.israeltransit.offline.ui.WalkingPersonIcon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -685,6 +688,15 @@ fun RoutePlannerScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                launch { repository.warmUpStopIndex() }
+                launch { addressRepository.warmUpIndex() }
+            }
+        }
+    }
+
     val savedRefs = remember(savedStops) {
         savedStops.map {
             TransitRepository.SavedStopRef(
@@ -1035,7 +1047,7 @@ fun RoutePlannerScreen(
         }
     }
 
-    // חיפוש מוצא משולב
+    // חיפוש מוצא משולב ומקבילי
     LaunchedEffect(originQuery, activeField, settings.homeCity) {
         if (activeField != "origin") return@LaunchedEffect
         val value = originQuery.trim()
@@ -1045,12 +1057,15 @@ fun RoutePlannerScreen(
             originCategoryFilter = SearchCategoryFilter.ALL
             searching = false
         } else {
-            delay(180)
+            delay(80)
             searching = true
             val homeCity = settings.homeCity
             val (stops, addrs) = withContext(Dispatchers.IO) {
-                repository.searchGroupedStops(value, 150, savedRefs, homeCity) to
-                    addressRepository.search(value, 15, homeCity)
+                coroutineScope {
+                    val stopsDeferred = async { repository.searchGroupedStops(value, 60, savedRefs, homeCity) }
+                    val addrsDeferred = async { addressRepository.search(value, 15, homeCity) }
+                    stopsDeferred.await() to addrsDeferred.await()
+                }
             }
             if (!isActive) return@LaunchedEffect
             originStopResults = stops
@@ -1060,7 +1075,7 @@ fun RoutePlannerScreen(
         }
     }
 
-    // חיפוש יעד משולב + גלילה חלקה לשמירת תוצאות היעד גלויות מעל המקלדת
+    // חיפוש יעד משולב ומקבילי + גלילה חלקה לשמירת תוצאות היעד גלויות מעל המקלדת
     LaunchedEffect(destinationQuery, activeField, settings.homeCity) {
         if (activeField != "destination") return@LaunchedEffect
         val value = destinationQuery.trim()
@@ -1070,12 +1085,15 @@ fun RoutePlannerScreen(
             destCategoryFilter = SearchCategoryFilter.ALL
             searching = false
         } else {
-            delay(180)
+            delay(80)
             searching = true
             val homeCity = settings.homeCity
             val (stops, addrs) = withContext(Dispatchers.IO) {
-                repository.searchGroupedStops(value, 150, savedRefs, homeCity) to
-                    addressRepository.search(value, 15, homeCity)
+                coroutineScope {
+                    val stopsDeferred = async { repository.searchGroupedStops(value, 60, savedRefs, homeCity) }
+                    val addrsDeferred = async { addressRepository.search(value, 15, homeCity) }
+                    stopsDeferred.await() to addrsDeferred.await()
+                }
             }
             if (!isActive) return@LaunchedEffect
             destinationStopResults = stops
@@ -1247,14 +1265,16 @@ fun RoutePlannerScreen(
             else -> emptyList()
         }
 
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 260.dp)
-                .verticalScroll(rememberScrollState()),
+                .heightIn(max = 260.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            visibleAddrs.forEach { addr ->
+            items(
+                items = visibleAddrs,
+                key = { "addr|${it.kind}|${it.title}|${it.subtitle}" }
+            ) { addr ->
                 val icon = addressKindIcon(addr)
                 Card(
                     modifier = Modifier
@@ -1277,7 +1297,10 @@ fun RoutePlannerScreen(
                 }
             }
 
-            visibleStops.forEach { group ->
+            items(
+                items = visibleStops,
+                key = { "stop|${it.stop1.stopId}|${it.stop2?.stopId.orEmpty()}" }
+            ) { group ->
                 StopSearchResultCard(
                     group = group,
                     onSelectAuto = onSelectStop,
