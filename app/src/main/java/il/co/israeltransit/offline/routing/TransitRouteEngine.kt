@@ -37,7 +37,7 @@ class TransitRouteEngine(
         private const val MAX_WALK_ONLY_AIR_METERS = 950.0
         private const val MAX_WALK_ONLY_MINUTES = 15L
         private const val MAX_ENDPOINT_CANDIDATES = 10
-        private const val CITY_TO_CITY_MAX_RESULTS = 10
+        const val CITY_TO_CITY_MAX_RESULTS = 10
         private const val MAX_TRANSIT_AIR_SPEED_MPS = 45.0
         private const val MIN_GH_REFINE_DISTANCE_METERS = 55.0
         private const val INF_SEC = Int.MAX_VALUE / 4
@@ -2867,7 +2867,7 @@ class TransitRouteEngine(
                 val betterUsesRail = better.legs.any { it.isRail }
                 if (preferTrain && jUsesRail && !betterUsesRail) {
                     val timeAdvantage = if (isArriveBy) {
-                        Duration.between(jArrMin, better.departureAt.withSecond(0).withNano(0)).toMinutes()
+                        Duration.between(jDepMin, better.departureAt.withSecond(0).withNano(0)).toMinutes()
                     } else {
                         Duration.between(better.arrivalAt.withSecond(0).withNano(0), jArrMin).toMinutes()
                     }
@@ -4455,7 +4455,7 @@ class TransitRouteEngine(
     }
 
     /**
-     * בודק בין כל שני מקטעים סמוכים אם קיימת תחנת החלפה משותפת (0 מ' הליכה) או קרובה יותר
+     * בודק בין כל שני מקטעים סמוכים אם קיימת תחנת החלפה משותפת (0 מ' הליכה)
      * בלי לשנות את זמן העלייה של המקטע הראשון או זמן ההגעה של המקטע האחרון.
      */
     private fun optimizeSharedTransfers(
@@ -4470,6 +4470,8 @@ class TransitRouteEngine(
         for (i in 0 until specs.lastIndex) {
             val legA = specs[i]
             val legB = specs[i + 1]
+            if (!transferWalks.containsKey(i) && legA.alightStopIdx == legB.boardStopIdx) continue
+
             val patA = network.patterns[legA.patternId] ?: continue
             val patB = network.patterns[legB.patternId] ?: continue
             val profA = network.profiles[patA.profileIds[legA.tripIndex]] ?: continue
@@ -4479,10 +4481,10 @@ class TransitRouteEngine(
             val startDayB = legB.serviceDayOffset * 86400 + patB.startSecs[legB.tripIndex]
 
             val maxSeqA = minOf(patA.stopIndices.lastIndex, profA.arrOffsets.lastIndex)
-            val maxSeqB = minOf(patB.stopIndices.lastIndex, profB.depOffsets.lastIndex)
+            val upperSeqB = minOf(patB.stopIndices.lastIndex, profB.depOffsets.lastIndex)
 
-            val minSeqA = (legA.boardSeq + 1).coerceAtMost(maxSeqA)
-            val maxSeqB = (legB.alightSeq - 1).coerceAtLeast(0)
+            val minSeqA = legA.boardSeq + 1
+            val maxSeqB = minOf(legB.alightSeq - 1, upperSeqB)
             if (minSeqA > maxSeqA || maxSeqB < 0) continue
 
             // מיפוי מיקומי התחנות של מקטע ב'
@@ -4509,7 +4511,6 @@ class TransitRouteEngine(
                 if (waitSec < transferBufferSec) continue
                 if (maxTransferWaitSec != null && waitSec > maxTransferWaitSec) continue
 
-                // בחר תחנה משותפת (עדיפות לתחנה שבה ההמתנה מאוזנת ונוחה)
                 if (bestSharedSeqA == -1 || waitSec < bestSharedWait) {
                     bestSharedSeqA = seqA
                     bestSharedSeqB = seqB
