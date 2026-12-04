@@ -215,6 +215,7 @@ fun StopSearchScreen(
     val repository = remember(database) { TransitRepository(database) }
     val scheduleRepo = remember(database) { TransitScheduleRepository(database) }
     val mapStorage = remember(context) { OfflineMapStorage(context) }
+    val settings = remember(context) { TransitSettings(context) }
     val savedRefs = remember(context) { loadSearchSavedRefs(context) }
 
     var query by rememberSaveable { mutableStateOf("") }
@@ -251,6 +252,12 @@ fun StopSearchScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            repository.warmUpStopIndex()
+        }
+    }
+
     LaunchedEffect(initialStop) {
         if (initialStop != null) {
             selectedStop = initialStop
@@ -278,14 +285,14 @@ fun StopSearchScreen(
         }
     }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, settings.homeCity) {
         val q = query.trim()
         if (q.isEmpty()) {
             groupedResults = emptyList()
         } else {
-            delay(200)
+            delay(80)
             groupedResults = withContext(Dispatchers.IO) {
-                repository.searchGroupedStops(q, 40, savedRefs)
+                repository.searchGroupedStops(q, 40, savedRefs, settings.homeCity)
             }
         }
     }
@@ -840,6 +847,14 @@ fun StopSearchScreen(
                                                     color = MaterialTheme.colorScheme.error,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                            status.isDropOffOnlyAtStop -> {
+                                                Text(
+                                                    text = "להורדה בלבד",
+                                                    color = Color(0xFFC62828),
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold
                                                 )
                                             }
                                             status.upcomingMinutes.isEmpty() -> {
