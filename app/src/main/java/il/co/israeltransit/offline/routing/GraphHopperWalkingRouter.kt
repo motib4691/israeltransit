@@ -100,6 +100,16 @@ class GraphHopperWalkingRouter(context: Context) {
         return props
     }
 
+    private fun inferDefaultVehicleFromProperties(props: Properties): String {
+        val encodedRaw = props.getProperty("graph.encoded_values", "")
+        return when {
+            encodedRaw.contains("foot") -> "foot"
+            encodedRaw.contains("hike") -> "hike"
+            encodedRaw.contains("pedestrian") -> "pedestrian"
+            else -> "foot"
+        }
+    }
+
     private fun parseProfileSpecs(props: Properties): List<ProfileSpec> {
         val candidates = mutableListOf<ProfileSpec>()
         val chProfiles = HashSet<String>()
@@ -118,68 +128,115 @@ class GraphHopperWalkingRouter(context: Context) {
             }
         }
 
+        val defaultVehicle = inferDefaultVehicleFromProperties(props)
         val profilesRaw = props.getProperty("profiles", "").trim()
-        if (profilesRaw.isNotEmpty()) {
-            val entries = profilesRaw.split(Regex(",(?=name=)")).map { it.trim() }.filter { it.isNotEmpty() }
-            val parsedEntries = entries.mapNotNull { entry ->
-                var name = ""
-                var vehicle = ""
-                var weighting = ""
-                var turnCosts = false
 
-                // חיתוך בלוק hints={...} לפני הפיצול כדי שמפרידי | פנימיים לא ישבשו את הערכים
-                val cleanEntry = entry.substringBefore("|hints=").substringBefore("hints=")
-                for (part in cleanEntry.split("|")) {
-                    val eqIdx = part.indexOf('=')
-                    if (eqIdx <= 0) continue
-                    val k = part.substring(0, eqIdx).trim()
-                    val v = part.substring(eqIdx + 1).trim()
-                    when (k) {
-                        "name" -> name = v
-                        "vehicle" -> vehicle = v
-                        "weighting" -> weighting = v
-                        "turnCosts", "turn_costs" -> turnCosts = v.equals("true", ignoreCase = true)
+        if (profilesRaw.isNotEmpty()) {
+            if (profilesRaw.contains("name=")) {
+                val entries = profilesRaw.split(Regex(",(?=name=)")).map { it.trim() }.filter { it.isNotEmpty() }
+                val parsedEntries = entries.mapNotNull { entry ->
+                    var name = ""
+                    var vehicle = ""
+                    var weighting = ""
+                    var turnCosts = false
+
+                    val cleanEntry = entry.substringBefore("|hints=").substringBefore("hints=")
+                    for (part in cleanEntry.split("|")) {
+                        val eqIdx = part.indexOf('=')
+                        if (eqIdx <= 0) continue
+                        val k = part.substring(0, eqIdx).trim()
+                        val v = part.substring(eqIdx + 1).trim()
+                        when (k) {
+                            "name" -> name = v
+                            "vehicle" -> vehicle = v
+                            "weighting" -> weighting = v
+                            "turnCosts", "turn_costs" -> turnCosts = v.equals("true", ignoreCase = true)
+                        }
+                    }
+
+                    val resolvedName = name.ifBlank { vehicle.ifBlank { "foot" } }
+                    val resolvedVehicle = vehicle.ifBlank {
+                        if (resolvedName in listOf("foot", "hike", "pedestrian")) resolvedName else defaultVehicle
+                    }
+                    val resolvedWeighting = weighting.ifBlank { "custom" }
+
+                    ProfileSpec(
+                        name = resolvedName,
+                        vehicle = resolvedVehicle,
+                        weighting = resolvedWeighting,
+                        turnCosts = turnCosts,
+                        hasCh = resolvedName in chProfiles,
+                        hasLm = resolvedName in lmProfiles
+                    )
+                }
+
+                val preferred = parsedEntries.firstOrNull {
+                    it.vehicle.equals("foot", ignoreCase = true) ||
+                        it.name.contains("foot", ignoreCase = true)
+                } ?: parsedEntries.firstOrNull()
+
+                if (preferred != null) {
+                    candidates.add(preferred)
+                    if (preferred.hasCh || preferred.hasLm) {
+                        candidates.add(preferred.copy(hasCh = false, hasLm = false))
                     }
                 }
+            } else {
+                // פורמט GraphHopper 8.0: "foot|-123456789,car|987654321"
+                val gh8ProfileNames = profilesRaw.split(",")
+                    .map { it.substringBefore("|").trim() }
+                    .filter { it.isNotEmpty() }
 
-                val resolvedName = name.ifBlank { vehicle.ifBlank { "foot" } }
-                val resolvedVehicle = vehicle.ifBlank {
-                    if (resolvedName in listOf("foot", "hike", "pedestrian")) resolvedName else "foot"
+                val preferredName = gh8ProfileNames.firstOrNull {
+                    it.contains("foot", ignoreCase = true) ||
+                        it.contains("walk", ignoreCase = true) ||
+                        it.contains("pedestrian", ignoreCase = true)
+                } ?: gh8ProfileNames.firstOrNull()
+
+                if (preferredName != null) {
+                    val v = if (preferredName in listOf("foot", "hike", "pedestrian")) preferredName else defaultVehicle
+                    candidates.add(
+                        ProfileSpec(
+                            name = preferredName,
+                            vehicle = v,
+                            weighting = "custom",
+                            turnCosts = false,
+                            hasCh = preferredName in chProfiles,
+                            hasLm = preferredName in lmProfiles
+                        )
+                    )
+                    candidates.add(
+                        ProfileSpec(
+                            name = preferredName,
+                            vehicle = v,
+                            weighting = "custom",
+                            turnCosts = false,
+                            hasCh = false,
+                            hasLm = false
+                        )
+                    )
+                    candidates.add(
+                        ProfileSpec(
+                            name = preferredName,
+                            vehicle = v,
+                            weighting = "custom",
+                            turnCosts = true,
+                            hasCh = preferredName in chProfiles,
+                            hasLm = preferredName in lmProfiles
+                        )
+                    )
                 }
-                val resolvedWeighting = weighting.ifBlank { "custom" }
-
-                ProfileSpec(
-                    name = resolvedName,
-                    vehicle = resolvedVehicle,
-                    weighting = resolvedWeighting,
-                    turnCosts = turnCosts,
-                    hasCh = resolvedName in chProfiles,
-                    hasLm = resolvedName in lmProfiles
-                )
             }
+        }
 
-            val preferred = parsedEntries.firstOrNull {
-                it.vehicle.equals("foot", ignoreCase = true) ||
-                    it.name.contains("foot", ignoreCase = true)
-            } ?: parsedEntries.firstOrNull()
-
-            if (preferred != null) {
-                candidates.add(preferred)
-                if (preferred.hasCh || preferred.hasLm) {
-                    candidates.add(preferred.copy(hasCh = false, hasLm = false))
-                }
-                if (!preferred.weighting.equals("fastest", ignoreCase = true)) {
-                    candidates.add(preferred.copy(weighting = "fastest", hasCh = false, hasLm = false))
-                }
-            }
-        } else if (chProfiles.isNotEmpty() || lmProfiles.isNotEmpty()) {
+        if (chProfiles.isNotEmpty() || lmProfiles.isNotEmpty()) {
             val inferredName = (chProfiles + lmProfiles).firstOrNull {
                 it.contains("foot", ignoreCase = true)
             } ?: (chProfiles + lmProfiles).first()
             candidates.add(
                 ProfileSpec(
                     name = inferredName,
-                    vehicle = "foot",
+                    vehicle = defaultVehicle,
                     weighting = "custom",
                     turnCosts = false,
                     hasCh = inferredName in chProfiles,
@@ -189,7 +246,7 @@ class GraphHopperWalkingRouter(context: Context) {
             candidates.add(
                 ProfileSpec(
                     name = inferredName,
-                    vehicle = "foot",
+                    vehicle = defaultVehicle,
                     weighting = "custom",
                     turnCosts = false,
                     hasCh = false,
@@ -198,11 +255,10 @@ class GraphHopperWalkingRouter(context: Context) {
             )
         }
 
-        // Fallbacks במקרה של חוסר תיאום במטא-דאטה של הפרופיל או CH/LM
         candidates.add(
             ProfileSpec(
                 name = "foot",
-                vehicle = "foot",
+                vehicle = defaultVehicle,
                 weighting = "custom",
                 turnCosts = false,
                 hasCh = "foot" in chProfiles,
@@ -212,17 +268,7 @@ class GraphHopperWalkingRouter(context: Context) {
         candidates.add(
             ProfileSpec(
                 name = "foot",
-                vehicle = "foot",
-                weighting = "fastest",
-                turnCosts = false,
-                hasCh = false,
-                hasLm = false
-            )
-        )
-        candidates.add(
-            ProfileSpec(
-                name = "foot",
-                vehicle = "foot",
+                vehicle = defaultVehicle,
                 weighting = "custom",
                 turnCosts = false,
                 hasCh = false,
@@ -260,20 +306,18 @@ class GraphHopperWalkingRouter(context: Context) {
         }
 
         if (accessEnc == null) {
-            for (fallbackKey in listOf("foot_access", "road_access", "access")) {
+            for (fallbackKey in listOf("foot_access", "foot_road_access", "pedestrian_access", "road_access", "access")) {
                 if (encodingManager.hasEncodedValue(fallbackKey)) {
-                    val ev = encodingManager.getEncodedValue(fallbackKey, BooleanEncodedValue::class.java)
-                    accessEnc = ev
+                    accessEnc = encodingManager.getEncodedValue(fallbackKey, BooleanEncodedValue::class.java)
                     break
                 }
             }
         }
 
         if (speedEnc == null) {
-            for (fallbackKey in listOf("foot_average_speed", "hike_average_speed", "max_speed", "average_speed")) {
+            for (fallbackKey in listOf("foot_average_speed", "hike_average_speed", "pedestrian_average_speed", "max_speed", "average_speed")) {
                 if (encodingManager.hasEncodedValue(fallbackKey)) {
-                    val ev = encodingManager.getEncodedValue(fallbackKey, DecimalEncodedValue::class.java)
-                    speedEnc = ev
+                    speedEnc = encodingManager.getEncodedValue(fallbackKey, DecimalEncodedValue::class.java)
                     break
                 }
             }
@@ -314,13 +358,13 @@ class GraphHopperWalkingRouter(context: Context) {
             }
         }
 
-        if (useMmap) {
-            val ghConfig = GraphHopperConfig().apply {
+        val ghConfig = GraphHopperConfig().apply {
+            putObject("graph.skip_profile_match_check", true)
+            if (useMmap) {
                 putObject("graph.dataaccess.default_type", "MMAP")
-                putObject("graph.read_only", true)
             }
-            hopper.init(ghConfig)
         }
+        hopper.init(ghConfig)
 
         hopper.setGraphHopperLocation(path)
         hopper.setAllowWrites(false)
@@ -574,6 +618,7 @@ class GraphHopperWalkingRouter(context: Context) {
             }
 
             if (response.hasErrors()) {
+                lastLoadErrorMessage = response.errors.firstOrNull()?.message
                 synchronized(cacheLock) {
                     routeCache[cacheKey] = WalkingRouteResult.NoRoute
                 }
@@ -656,7 +701,8 @@ class GraphHopperWalkingRouter(context: Context) {
                 routeCache[cacheKey] = result
             }
             result
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            lastLoadErrorMessage = "${t::class.java.simpleName}: ${t.message}"
             WalkingRouteResult.NoRoute
         }
     }
