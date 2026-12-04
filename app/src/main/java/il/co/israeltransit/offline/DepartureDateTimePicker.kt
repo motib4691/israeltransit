@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import il.co.israeltransit.offline.routing.TransitRouteEngine
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -84,7 +85,7 @@ fun DepartureDateTimePicker(
                                     onRefreshNow()
                                 } else {
                                     if (mode == RouteTimeMode.NOW) {
-                                        onValueChange(LocalDateTime.now())
+                                        onValueChange(TransitRouteEngine.nowIsrael())
                                     }
                                     onModeChange(itemMode)
                                 }
