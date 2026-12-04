@@ -140,18 +140,23 @@ private fun projectOntoShapeSegments(
     shapePoints: List<Pair<Double, Double>>,
     targetLat: Double,
     targetLon: Double,
-    startSegIdx: Int = 0
+    startSegIdx: Int = 0,
+    endSegIdxInclusive: Int = (shapePoints.size - 2).coerceAtLeast(0),
+    minTOnStartSeg: Double = 0.0
 ): SegmentProjection {
+    val safeStart = startSegIdx.coerceIn(0, (shapePoints.size - 2).coerceAtLeast(0))
+    val safeEnd = endSegIdxInclusive.coerceIn(safeStart, (shapePoints.size - 2).coerceAtLeast(0))
     val cosLat = cos(Math.toRadians(targetLat)).coerceAtLeast(0.1)
+
     var best = SegmentProjection(
-        segmentIndex = startSegIdx.coerceIn(0, (shapePoints.size - 2).coerceAtLeast(0)),
-        t = 0.0,
-        projLat = shapePoints[startSegIdx.coerceIn(0, shapePoints.lastIndex)].first,
-        projLon = shapePoints[startSegIdx.coerceIn(0, shapePoints.lastIndex)].second,
+        segmentIndex = safeStart,
+        t = minTOnStartSeg.coerceIn(0.0, 1.0),
+        projLat = shapePoints[safeStart].first,
+        projLon = shapePoints[safeStart].second,
         distMeters = Double.MAX_VALUE
     )
 
-    for (i in startSegIdx until shapePoints.lastIndex) {
+    for (i in safeStart..safeEnd) {
         val (aLat, aLon) = shapePoints[i]
         val (bLat, bLon) = shapePoints[i + 1]
         val abx = (bLon - aLon) * cosLat
@@ -159,7 +164,8 @@ private fun projectOntoShapeSegments(
         val apx = (targetLon - aLon) * cosLat
         val apy = targetLat - aLat
         val lenSq = abx * abx + aby * aby
-        val t = if (lenSq > 1e-14) ((apx * abx + apy * aby) / lenSq).coerceIn(0.0, 1.0) else 0.0
+        val rawT = if (lenSq > 1e-14) ((apx * abx + apy * aby) / lenSq).coerceIn(0.0, 1.0) else 0.0
+        val t = if (i == safeStart) rawT.coerceAtLeast(minTOnStartSeg) else rawT
         val pLat = aLat + t * (bLat - aLat)
         val pLon = aLon + t * (bLon - aLon)
         val dist = TransitRouteEngine.calculateDistanceMeters(targetLat, targetLon, pLat, pLon) ?: continue
@@ -170,8 +176,16 @@ private fun projectOntoShapeSegments(
     return best
 }
 
-private fun sliceShapeToEndpoints(
+private data class InsertedStopWaypoint(
+    val segmentIndex: Int,
+    val t: Double,
+    val lat: Double,
+    val lon: Double
+)
+
+private fun sliceShapeWithStops(
     shapePoints: List<Pair<Double, Double>>,
+    slicedStops: List<TransitRepository.RouteStop>,
     fromLat: Double?,
     fromLon: Double?,
     toLat: Double?,
@@ -182,28 +196,119 @@ private fun sliceShapeToEndpoints(
     }
 
     val startProj = projectOntoShapeSegments(shapePoints, fromLat, fromLon, 0)
-    val endProj = projectOntoShapeSegments(shapePoints, toLat, toLon, startProj.segmentIndex)
+    val endProj = projectOntoShapeSegments(
+        shapePoints = shapePoints,
+        targetLat = toLat,
+        targetLon = toLon,
+        startSegIdx = startProj.segmentIndex,
+        minTOnStartSeg = startProj.t
+    )
 
     if (endProj.segmentIndex < startProj.segmentIndex ||
         (endProj.segmentIndex == startProj.segmentIndex && endProj.t <= startProj.t)
     ) {
-        return listOf(fromLat to fromLon, toLat to toLon)
+        val fallback = ArrayList<Pair<Double, Double>>(slicedStops.size + 2)
+        fallback.add(fromLat to fromLon)
+        if (slicedStops.size > 2) {
+            for (i in 1 until slicedStops.lastIndex) {
+                val s = slicedStops[i]
+                if (s.latitude != null && s.longitude != null) {
+                    fallback.add(s.latitude to s.longitude)
+                }
+            }
+        }
+        fallback.add(toLat to toLon)
+        return fallback
     }
 
-    val result = ArrayList<Pair<Double, Double>>(endProj.segmentIndex - startSegIdxSafe(startProj.segmentIndex) + 4)
-    result.add(startProj.projLat to startProj.projLon)
-
-    if (endProj.segmentIndex > startProj.segmentIndex) {
-        for (i in (startProj.segmentIndex + 1)..endProj.segmentIndex) {
-            result.add(shapePoints[i])
+    // הטלת תחנות הביניים לפי סדר נסיעתן לאורך תוואי הכביש כדי שהקו יעבור דרכן ללא סטייה
+    val insertedWaypoints = ArrayList<InsertedStopWaypoint>()
+    if (slicedStops.size > 2) {
+        var cursorSeg = startProj.segmentIndex
+        var cursorT = startProj.t
+        for (i in 1 until slicedStops.lastIndex) {
+            val st = slicedStops[i]
+            val sLat = st.latitude ?: continue
+            val sLon = st.longitude ?: continue
+            val proj = projectOntoShapeSegments(
+                shapePoints = shapePoints,
+                targetLat = sLat,
+                targetLon = sLon,
+                startSegIdx = cursorSeg,
+                endSegIdxInclusive = endProj.segmentIndex,
+                minTOnStartSeg = cursorT
+            )
+            if (proj.distMeters <= 85.0 &&
+                (proj.segmentIndex < endProj.segmentIndex || proj.t <= endProj.t)
+            ) {
+                insertedWaypoints.add(InsertedStopWaypoint(proj.segmentIndex, proj.t, sLat, sLon))
+                cursorSeg = proj.segmentIndex
+                cursorT = proj.t
+            }
         }
     }
-    result.add(endProj.projLat to endProj.projLon)
+
+    val waypointsBySeg = insertedWaypoints.groupBy { it.segmentIndex }
+    val result = ArrayList<Pair<Double, Double>>(
+        (endProj.segmentIndex - startProj.segmentIndex) + insertedWaypoints.size + 6
+    )
+
+    // חיבור מדויק מנקודת העלייה אל ציר הכביש
+    result.add(fromLat to fromLon)
+    if (startProj.distMeters > 4.0) {
+        result.add(startProj.projLat to startProj.projLon)
+    }
+
+    for (seg in startProj.segmentIndex..endProj.segmentIndex) {
+        val segWaypoints = waypointsBySeg[seg].orEmpty()
+        for (wp in segWaypoints) {
+            val last = result.lastOrNull()
+            val dLast = if (last != null) {
+                TransitRouteEngine.calculateDistanceMeters(last.first, last.second, wp.lat, wp.lon) ?: 99.0
+            } else 99.0
+            if (dLast > 2.0) {
+                result.add(wp.lat to wp.lon)
+            }
+        }
+
+        if (seg < endProj.segmentIndex) {
+            val nextVertex = shapePoints[seg + 1]
+            val dStart = TransitRouteEngine.calculateDistanceMeters(
+                startProj.projLat, startProj.projLon, nextVertex.first, nextVertex.second
+            ) ?: 99.0
+            val dEnd = TransitRouteEngine.calculateDistanceMeters(
+                nextVertex.first, nextVertex.second, endProj.projLat, endProj.projLon
+            ) ?: 99.0
+
+            val nearInsertedStop = segWaypoints.any { wp ->
+                (TransitRouteEngine.calculateDistanceMeters(wp.lat, wp.lon, nextVertex.first, nextVertex.second) ?: 99.0) < 10.0
+            } || waypointsBySeg[seg + 1].orEmpty().any { wp ->
+                (TransitRouteEngine.calculateDistanceMeters(wp.lat, wp.lon, nextVertex.first, nextVertex.second) ?: 99.0) < 10.0
+            }
+
+            if (!nearInsertedStop &&
+                (seg > startProj.segmentIndex || dStart > 6.0) &&
+                (seg + 1 < endProj.segmentIndex || dEnd > 6.0)
+            ) {
+                result.add(nextVertex)
+            }
+        }
+    }
+
+    // חיבור מדויק מציר הכביש אל נקודת הירידה
+    if (endProj.distMeters > 4.0) {
+        val last = result.lastOrNull()
+        val dLast = if (last != null) {
+            TransitRouteEngine.calculateDistanceMeters(last.first, last.second, endProj.projLat, endProj.projLon) ?: 99.0
+        } else 99.0
+        if (dLast > 2.0) {
+            result.add(endProj.projLat to endProj.projLon)
+        }
+    }
+    result.add(toLat to toLon)
 
     return if (result.size >= 2) result else listOf(fromLat to fromLon, toLat to toLon)
 }
-
-private fun startSegIdxSafe(idx: Int): Int = idx.coerceAtLeast(0)
 
 private fun bearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val phi1 = Math.toRadians(lat1)
@@ -686,7 +791,7 @@ fun JourneyDetailsScreen(
                 }
 
                 val pathCoords = if (rawShape.size >= 2) {
-                    sliceShapeToEndpoints(rawShape, leg.fromLat, leg.fromLon, leg.toLat, leg.toLon)
+                    sliceShapeWithStops(rawShape, slicedStops, leg.fromLat, leg.fromLon, leg.toLat, leg.toLon)
                 } else {
                     val stopCoords = slicedStops.mapNotNull { st ->
                         if (st.latitude != null && st.longitude != null) st.latitude to st.longitude else null
@@ -804,7 +909,7 @@ fun JourneyDetailsScreen(
                     }
                 }
 
-                // תחנות ביניים (נקודות קטנות מתחת לתחנות העלייה/ירידה)
+                // תחנות ביניים (נקודות קטנות מתחת לתחנות העלייה/ירידה ומחוברות לקו)
                 if (visual != null && visual.intermediateStops.size > 2) {
                     for (sIdx in 1 until visual.intermediateStops.lastIndex) {
                         val st = visual.intermediateStops[sIdx]
@@ -1111,7 +1216,8 @@ fun JourneyDetailsScreen(
                                             toLon = iw.toLon,
                                             isExitingTransit = false
                                         ).forEach { inst ->
-                                            append("  • ${inst.text} (${inst.distanceMeters.roundToInt()} מ')\n")
+                                            val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                            append("  • ${inst.text}$distSuffix\n")
                                         }
                                         append("\n")
                                     }
