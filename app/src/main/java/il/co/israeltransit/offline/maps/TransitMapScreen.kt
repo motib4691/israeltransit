@@ -67,6 +67,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -213,6 +216,45 @@ private fun CompassNeedleIcon(
             close()
         }
         drawPath(path = southPath, color = Color(0xFF455A64))
+    }
+}
+
+@Composable
+private fun MapHomeIconGraphic(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val strokeWidth = (w * 0.10f).coerceAtLeast(2f)
+
+        val roofPath = Path().apply {
+            moveTo(w * 0.12f, h * 0.48f)
+            lineTo(w * 0.50f, h * 0.14f)
+            lineTo(w * 0.88f, h * 0.48f)
+        }
+        drawPath(
+            path = roofPath,
+            color = tint,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        val bodyPath = Path().apply {
+            moveTo(w * 0.24f, h * 0.44f)
+            lineTo(w * 0.24f, h * 0.86f)
+            lineTo(w * 0.43f, h * 0.86f)
+            lineTo(w * 0.43f, h * 0.60f)
+            lineTo(w * 0.57f, h * 0.60f)
+            lineTo(w * 0.57f, h * 0.86f)
+            lineTo(w * 0.76f, h * 0.86f)
+            lineTo(w * 0.76f, h * 0.44f)
+        }
+        drawPath(
+            path = bodyPath,
+            color = tint,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }
 
@@ -918,7 +960,7 @@ fun TransitMapScreen(
             }
         }
 
-        // שורת חיפוש ישירה וכפתור מעבר לעיר בראש המפה
+        // שורת חיפוש ישירה, כפתור מעבר לעיר וכפתור בית בראש המפה
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -927,124 +969,148 @@ fun TransitMapScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (showSearchBar) {
-                Surface(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "🔍",
-                            fontSize = 15.sp
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(28.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                         )
-
-                        Box(
+                    ) {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    searchFocusRequester.requestFocus()
-                                    keyboardController?.show()
-                                    if (searchQuery.isNotBlank()) {
-                                        isSuggestionsOpen = true
-                                    }
-                                }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (searchQuery.isEmpty()) {
-                                Text(
-                                    text = "חיפוש רחוב, עיר או תחנה...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { newValue ->
-                                    searchQuery = newValue
-                                    isSuggestionsOpen = newValue.isNotBlank()
-                                },
+                            Text(
+                                text = "🔍",
+                                fontSize = 15.sp
+                            )
+
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(searchFocusRequester)
-                                    .onFocusChanged { focusState ->
-                                        if (focusState.isFocused && searchQuery.isNotBlank()) {
+                                    .weight(1f)
+                                    .clickable {
+                                        searchFocusRequester.requestFocus()
+                                        keyboardController?.show()
+                                        if (searchQuery.isNotBlank()) {
                                             isSuggestionsOpen = true
                                         }
-                                    },
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    fontSize = 14.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        keyboardController?.hide()
                                     }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "חיפוש רחוב, עיר או תחנה...",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { newValue ->
+                                        searchQuery = newValue
+                                        isSuggestionsOpen = newValue.isNotBlank()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(searchFocusRequester)
+                                        .onFocusChanged { focusState ->
+                                            if (focusState.isFocused && searchQuery.isNotBlank()) {
+                                                isSuggestionsOpen = true
+                                            }
+                                        },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            keyboardController?.hide()
+                                        }
+                                    )
                                 )
-                            )
-                        }
+                            }
 
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    searchQuery = ""
-                                    addressResults = emptyList()
-                                    stopResults = emptyList()
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        addressResults = emptyList()
+                                        stopResults = emptyList()
+                                        isSuggestionsOpen = false
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Text("✕", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                ),
+                                modifier = Modifier.clickable {
                                     isSuggestionsOpen = false
                                     focusManager.clearFocus()
                                     keyboardController?.hide()
-                                },
-                                modifier = Modifier.size(32.dp)
+                                    cityDialogQuery = ""
+                                    showCityJumpDialog = true
+                                }
                             ) {
-                                Text("✕", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("🏙️", fontSize = 14.sp)
+                                    Text(
+                                        text = "ערים",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
+                    }
 
+                    if (onBack != null) {
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            onClick = onBack,
+                            modifier = Modifier.size(42.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                            shadowElevation = 6.dp,
                             border = BorderStroke(
                                 1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                            ),
-                            modifier = Modifier.clickable {
-                                isSuggestionsOpen = false
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                cityDialogQuery = ""
-                                showCityJumpDialog = true
-                            }
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text("🏙️", fontSize = 14.sp)
-                                Text(
-                                    text = "ערים",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                            Box(contentAlignment = Alignment.Center) {
+                                MapHomeIconGraphic(tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }
