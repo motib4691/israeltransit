@@ -3,10 +3,13 @@ package il.co.israeltransit.offline.routing
 import android.content.Context
 import com.graphhopper.GHRequest
 import com.graphhopper.GraphHopper
+import com.graphhopper.GraphHopperConfig
 import com.graphhopper.config.CHProfile
 import com.graphhopper.config.LMProfile
 import com.graphhopper.config.Profile
 import com.graphhopper.routing.WeightingFactory
+import com.graphhopper.routing.ev.BooleanEncodedValue
+import com.graphhopper.routing.ev.DecimalEncodedValue
 import com.graphhopper.routing.ev.VehicleAccess
 import com.graphhopper.routing.ev.VehicleSpeed
 import com.graphhopper.routing.util.EncodingManager
@@ -15,12 +18,17 @@ import com.graphhopper.routing.weighting.Weighting
 import com.graphhopper.util.CustomModel
 import com.graphhopper.util.Instruction
 import com.graphhopper.util.PMap
+import com.graphhopper.util.Parameters
 import il.co.israeltransit.offline.maps.OfflineMapStorage
 import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
 import java.util.Properties
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 class GraphHopperWalkingRouter(context: Context) {
 
@@ -36,7 +44,11 @@ class GraphHopperWalkingRouter(context: Context) {
     )
 
     companion object {
+        private const val MAX_CACHE_ENTRIES = 300
+        private const val MAX_VISITED_NODES_LIMIT = 120_000
+
         private val lock = Any()
+        private val cacheLock = Any()
 
         @Volatile
         private var cachedHopper: GraphHopper? = null
@@ -44,10 +56,36 @@ class GraphHopperWalkingRouter(context: Context) {
         private var cachedPropertiesTimestamp: Long = 0L
         private var cachedProfileName: String = "foot"
         private var cachedLoadFailed: Boolean = false
+        private var lastLoadErrorMessage: String? = null
+
+        private var routeCacheGraphStamp: String = ""
+        private val routeCache = object : LinkedHashMap<String, WalkingRouteResult>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WalkingRouteResult>?): Boolean {
+                return size > MAX_CACHE_ENTRIES
+            }
+        }
     }
 
     fun isAvailable(): Boolean {
         return mapStorage.isWalkingGraphAvailable()
+    }
+
+    fun warmUp() {
+        if (isAvailable()) {
+            getOrLoadHopper()
+        }
+    }
+
+    fun getLastLoadError(): String? = lastLoadErrorMessage
+
+    private fun resolveGraphDirectory(rootDir: File): File {
+        if (File(rootDir, "properties").isFile || File(rootDir, "nodes").isFile) {
+            return rootDir
+        }
+        val nested = rootDir.listFiles()?.firstOrNull { child ->
+            child.isDirectory && (File(child, "properties").isFile || File(child, "nodes").isFile)
+        }
+        return nested ?: rootDir
     }
 
     private fun readProperties(propertiesFile: File): Properties {
@@ -89,7 +127,9 @@ class GraphHopperWalkingRouter(context: Context) {
                 var weighting = ""
                 var turnCosts = false
 
-                for (part in entry.split("|")) {
+                // חיתוך בלוק hints={...} לפני הפיצול כדי שמפרידי | פנימיים לא ישבשו את הערכים
+                val cleanEntry = entry.substringBefore("|hints=").substringBefore("hints=")
+                for (part in cleanEntry.split("|")) {
                     val eqIdx = part.indexOf('=')
                     if (eqIdx <= 0) continue
                     val k = part.substring(0, eqIdx).trim()
@@ -98,12 +138,14 @@ class GraphHopperWalkingRouter(context: Context) {
                         "name" -> name = v
                         "vehicle" -> vehicle = v
                         "weighting" -> weighting = v
-                        "turnCosts" -> turnCosts = v.equals("true", ignoreCase = true)
+                        "turnCosts", "turn_costs" -> turnCosts = v.equals("true", ignoreCase = true)
                     }
                 }
 
                 val resolvedName = name.ifBlank { vehicle.ifBlank { "foot" } }
-                val resolvedVehicle = vehicle.ifBlank { "foot" }
+                val resolvedVehicle = vehicle.ifBlank {
+                    if (resolvedName in listOf("foot", "hike", "pedestrian")) resolvedName else "foot"
+                }
                 val resolvedWeighting = weighting.ifBlank { "custom" }
 
                 ProfileSpec(
@@ -123,6 +165,12 @@ class GraphHopperWalkingRouter(context: Context) {
 
             if (preferred != null) {
                 candidates.add(preferred)
+                if (preferred.hasCh || preferred.hasLm) {
+                    candidates.add(preferred.copy(hasCh = false, hasLm = false))
+                }
+                if (!preferred.weighting.equals("fastest", ignoreCase = true)) {
+                    candidates.add(preferred.copy(weighting = "fastest", hasCh = false, hasLm = false))
+                }
             }
         } else if (chProfiles.isNotEmpty() || lmProfiles.isNotEmpty()) {
             val inferredName = (chProfiles + lmProfiles).firstOrNull {
@@ -138,9 +186,19 @@ class GraphHopperWalkingRouter(context: Context) {
                     hasLm = inferredName in lmProfiles
                 )
             )
+            candidates.add(
+                ProfileSpec(
+                    name = inferredName,
+                    vehicle = "foot",
+                    weighting = "custom",
+                    turnCosts = false,
+                    hasCh = false,
+                    hasLm = false
+                )
+            )
         }
 
-        // Fallbacks in case properties lacks profile metadata or CH/LM mismatches
+        // Fallbacks במקרה של חוסר תיאום במטא-דאטה של הפרופיל או CH/LM
         candidates.add(
             ProfileSpec(
                 name = "foot",
@@ -179,26 +237,55 @@ class GraphHopperWalkingRouter(context: Context) {
         encodingManager: EncodingManager,
         vehicle: String?
     ): Weighting {
-        val veh = vehicle?.takeIf { it.isNotBlank() } ?: "foot"
-        val accessKey = VehicleAccess.key(veh)
-        val speedKey = VehicleSpeed.key(veh)
+        val preferredVehicles = listOfNotNull(
+            vehicle?.takeIf { it.isNotBlank() },
+            "foot",
+            "hike",
+            "pedestrian",
+            "roads"
+        ).distinct()
 
-        val accessEnc = if (encodingManager.hasEncodedValue(accessKey)) {
-            encodingManager.getBooleanEncodedValue(accessKey)
-        } else {
-            encodingManager.getBooleanEncodedValue(VehicleAccess.key("foot"))
+        var accessEnc: BooleanEncodedValue? = null
+        var speedEnc: DecimalEncodedValue? = null
+
+        for (v in preferredVehicles) {
+            val aKey = VehicleAccess.key(v)
+            if (accessEnc == null && encodingManager.hasEncodedValue(aKey)) {
+                accessEnc = encodingManager.getBooleanEncodedValue(aKey)
+            }
+            val sKey = VehicleSpeed.key(v)
+            if (speedEnc == null && encodingManager.hasEncodedValue(sKey)) {
+                speedEnc = encodingManager.getDecimalEncodedValue(sKey)
+            }
         }
 
-        val speedEnc = if (encodingManager.hasEncodedValue(speedKey)) {
-            encodingManager.getDecimalEncodedValue(speedKey)
-        } else {
-            encodingManager.getDecimalEncodedValue(VehicleSpeed.key("foot"))
+        if (accessEnc == null) {
+            for (fallbackKey in listOf("foot_access", "road_access", "access")) {
+                if (encodingManager.hasEncodedValue(fallbackKey)) {
+                    val ev = encodingManager.getEncodedValue(fallbackKey, BooleanEncodedValue::class.java)
+                    accessEnc = ev
+                    break
+                }
+            }
         }
 
-        return FastestWeighting(accessEnc, speedEnc)
+        if (speedEnc == null) {
+            for (fallbackKey in listOf("foot_average_speed", "hike_average_speed", "max_speed", "average_speed")) {
+                if (encodingManager.hasEncodedValue(fallbackKey)) {
+                    val ev = encodingManager.getEncodedValue(fallbackKey, DecimalEncodedValue::class.java)
+                    speedEnc = ev
+                    break
+                }
+            }
+        }
+
+        return FastestWeighting(
+            accessEnc ?: encodingManager.getBooleanEncodedValue(VehicleAccess.key("foot")),
+            speedEnc ?: encodingManager.getDecimalEncodedValue(VehicleSpeed.key("foot"))
+        )
     }
 
-    private fun loadWithSpec(path: String, spec: ProfileSpec): GraphHopper {
+    private fun loadWithSpec(path: String, spec: ProfileSpec, useMmap: Boolean): GraphHopper {
         val footProfile = Profile(spec.name).apply {
             setVehicle(spec.vehicle)
             setWeighting(spec.weighting)
@@ -227,6 +314,14 @@ class GraphHopperWalkingRouter(context: Context) {
             }
         }
 
+        if (useMmap) {
+            val ghConfig = GraphHopperConfig().apply {
+                putObject("graph.dataaccess.default_type", "MMAP")
+                putObject("graph.read_only", true)
+            }
+            hopper.init(ghConfig)
+        }
+
         hopper.setGraphHopperLocation(path)
         hopper.setAllowWrites(false)
         hopper.setProfiles(footProfile)
@@ -238,16 +333,26 @@ class GraphHopperWalkingRouter(context: Context) {
             hopper.lmPreparationHandler.setLMProfiles(LMProfile(spec.name))
         }
 
-        hopper.importOrLoad()
+        check(hopper.load()) {
+            "לא ניתן לטעון את גרף ההליכה מ-$path"
+        }
         return hopper
     }
 
     private fun getOrLoadHopper(): Pair<GraphHopper, String>? {
         if (!mapStorage.isWalkingGraphAvailable()) return null
-        val graphDir = mapStorage.getGraphHopperDirectory()
+        val graphDir = resolveGraphDirectory(mapStorage.getGraphHopperDirectory())
         val propertiesFile = File(graphDir, "properties")
         val propsModified = if (propertiesFile.isFile) propertiesFile.lastModified() else graphDir.lastModified()
         val path = graphDir.absolutePath
+        val stamp = "$path|$propsModified"
+
+        synchronized(cacheLock) {
+            if (routeCacheGraphStamp != stamp) {
+                routeCacheGraphStamp = stamp
+                routeCache.clear()
+            }
+        }
 
         synchronized(lock) {
             val existing = cachedHopper
@@ -274,21 +379,27 @@ class GraphHopperWalkingRouter(context: Context) {
 
             val props = readProperties(propertiesFile)
             val specs = parseProfileSpecs(props)
+            var lastError: String? = null
 
-            for (spec in specs) {
-                var candidate: GraphHopper? = null
-                try {
-                    candidate = loadWithSpec(path, spec)
-                    cachedHopper = candidate
-                    cachedGraphPath = path
-                    cachedPropertiesTimestamp = propsModified
-                    cachedProfileName = spec.name
-                    cachedLoadFailed = false
-                    return candidate to spec.name
-                } catch (_: Throwable) {
+            // עדיפות ראשונה ל-MMAP כדי למנוע חריגת זיכרון (OOM) במכשירי אנדרואיד
+            for (useMmap in listOf(true, false)) {
+                for (spec in specs) {
+                    var candidate: GraphHopper? = null
                     try {
-                        candidate?.close()
-                    } catch (_: Throwable) {
+                        candidate = loadWithSpec(path, spec, useMmap)
+                        cachedHopper = candidate
+                        cachedGraphPath = path
+                        cachedPropertiesTimestamp = propsModified
+                        cachedProfileName = spec.name
+                        cachedLoadFailed = false
+                        lastLoadErrorMessage = null
+                        return candidate to spec.name
+                    } catch (t: Throwable) {
+                        lastError = "${t::class.java.simpleName}: ${t.message}"
+                        try {
+                            candidate?.close()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }
@@ -297,8 +408,99 @@ class GraphHopperWalkingRouter(context: Context) {
             cachedGraphPath = path
             cachedPropertiesTimestamp = propsModified
             cachedLoadFailed = true
+            lastLoadErrorMessage = lastError
             return null
         }
+    }
+
+    private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val earthRadius = 6_371_000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2.0).let { it * it } +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLon / 2.0).let { it * it }
+        return earthRadius * 2.0 * atan2(sqrt(a), sqrt(1.0 - a))
+    }
+
+    private fun calculateBearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val phi1 = Math.toRadians(lat1)
+        val phi2 = Math.toRadians(lat2)
+        val dLambda = Math.toRadians(lon2 - lon1)
+        val y = sin(dLambda) * cos(phi2)
+        val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLambda)
+        val deg = Math.toDegrees(atan2(y, x))
+        return (deg + 360.0) % 360.0
+    }
+
+    private fun compassDirectionHebrew(bearingDegrees: Double): String {
+        val normalized = ((bearingDegrees % 360.0) + 360.0) % 360.0
+        val sector = ((normalized + 22.5) / 45.0).toInt() % 8
+        return when (sector) {
+            0 -> "צפונה"
+            1 -> "צפון-מזרחה"
+            2 -> "מזרחה"
+            3 -> "דרום-מזרחה"
+            4 -> "דרומה"
+            5 -> "דרום-מערבה"
+            6 -> "מערבה"
+            else -> "צפון-מערבה"
+        }
+    }
+
+    private fun resolveInitialDirectionText(points: List<WalkingPoint>): String? {
+        if (points.size < 2) return null
+        val start = points.first()
+        var target = points[1]
+        for (i in 1 until points.size) {
+            val cand = points[i]
+            val dist = haversineMeters(start.latitude, start.longitude, cand.latitude, cand.longitude)
+            target = cand
+            if (dist >= 12.0) break
+        }
+        val d = haversineMeters(start.latitude, start.longitude, target.latitude, target.longitude)
+        if (d < 2.0) return null
+        val bearing = calculateBearingDegrees(start.latitude, start.longitude, target.latitude, target.longitude)
+        return compassDirectionHebrew(bearing)
+    }
+
+    private fun translateFallbackEnglish(text: String): String {
+        var out = text.trim()
+        if (out.isEmpty()) return out
+        val replacements = listOf(
+            "Turn sharp left onto" to "פנה פנייה חדה שמאלה אל",
+            "Turn sharp right onto" to "פנה פנייה חדה ימינה אל",
+            "Turn slight left onto" to "פנה קלות שמאלה אל",
+            "Turn slight right onto" to "פנה קלות ימינה אל",
+            "Turn left onto" to "פנה שמאלה אל",
+            "Turn right onto" to "פנה ימינה אל",
+            "Keep left onto" to "היצמד לשמאל אל",
+            "Keep right onto" to "היצמד לימין אל",
+            "Continue onto" to "המשך אל",
+            "Turn sharp left" to "פנה פנייה חדה שמאלה",
+            "Turn sharp right" to "פנה פנייה חדה ימינה",
+            "Turn slight left" to "פנה קלות שמאלה",
+            "Turn slight right" to "פנה קלות ימינה",
+            "Turn left" to "פנה שמאלה",
+            "Turn right" to "פנה ימינה",
+            "Keep left" to "היצמד לשמאל",
+            "Keep right" to "היצמד לימין",
+            "Continue" to "המשך ישר",
+            "Arrive at destination" to "הגעת ליעד",
+            "You have arrived" to "הגעת ליעד"
+        )
+        for ((en, he) in replacements) {
+            if (out.startsWith(en, ignoreCase = true)) {
+                val rest = out.substring(en.length).trim()
+                out = if (rest.isNotEmpty()) "$he $rest" else he
+                break
+            }
+        }
+        return out
+    }
+
+    private fun cacheKeyFor(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): String {
+        return String.format(Locale.US, "%.5f,%.5f>%.5f,%.5f", fromLat, fromLon, toLat, toLon)
     }
 
     fun findRoute(
@@ -319,18 +521,62 @@ class GraphHopperWalkingRouter(context: Context) {
             return WalkingRouteResult.InvalidInput("קואורדינטות מחוץ לטווח התקין")
         }
 
+        val directAirDist = haversineMeters(fromLat, fromLon, toLat, toLon)
+        if (directAirDist <= 5.0) {
+            val pts = listOf(
+                WalkingPoint(fromLat, fromLon),
+                WalkingPoint(toLat, toLon)
+            )
+            return WalkingRouteResult.Success(
+                WalkingRoute(
+                    nodeIds = emptyList(),
+                    points = pts,
+                    instructions = listOf(
+                        WalkingInstruction("היעד נמצא ממש בסמוך לנקודת המוצא", directAirDist, null)
+                    ),
+                    distanceMeters = directAirDist,
+                    estimatedSeconds = 5
+                )
+            )
+        }
+
         val (hopper, activeProfileName) = getOrLoadHopper()
             ?: return WalkingRouteResult.NoRoute
 
+        val cacheKey = cacheKeyFor(fromLat, fromLon, toLat, toLon)
+        synchronized(cacheLock) {
+            routeCache[cacheKey]?.let { return it }
+        }
+
         return try {
             val hebrewLocale = Locale.forLanguageTag("he")
-            val request = GHRequest(fromLat, fromLon, toLat, toLon).apply {
+            val baseRequest = GHRequest(fromLat, fromLon, toLat, toLon).apply {
                 profile = activeProfileName
                 locale = hebrewLocale
+                putHint(Parameters.Routing.MAX_VISITED_NODES, MAX_VISITED_NODES_LIMIT)
             }
 
-            val response = hopper.route(request)
+            var response = hopper.route(baseRequest)
             if (response.hasErrors()) {
+                try {
+                    val fallbackRequest = GHRequest(fromLat, fromLon, toLat, toLon).apply {
+                        profile = activeProfileName
+                        locale = hebrewLocale
+                        putHint(Parameters.Routing.MAX_VISITED_NODES, MAX_VISITED_NODES_LIMIT)
+                        putHint(Parameters.CH.DISABLE, true)
+                    }
+                    val fallbackResp = hopper.route(fallbackRequest)
+                    if (!fallbackResp.hasErrors()) {
+                        response = fallbackResp
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            if (response.hasErrors()) {
+                synchronized(cacheLock) {
+                    routeCache[cacheKey] = WalkingRouteResult.NoRoute
+                }
                 return WalkingRouteResult.NoRoute
             }
 
@@ -346,17 +592,44 @@ class GraphHopperWalkingRouter(context: Context) {
                 )
             }
 
+            val initialCompassDir = resolveInitialDirectionText(points)
             val translation = hopper.translationMap.getWithFallBack(hebrewLocale)
             val instructions = ArrayList<WalkingInstruction>()
-            for (instruction in bestPath.instructions) {
-                val description = instruction.getTurnDescription(translation)?.trim().orEmpty()
+
+            bestPath.instructions.forEachIndexed { idx, instruction ->
+                val rawDescription = instruction.getTurnDescription(translation)?.trim().orEmpty()
+                val description = translateFallbackEnglish(rawDescription)
                 val streetName = instruction.name?.trim()?.takeIf { it.isNotEmpty() }
 
                 if (description.isNotEmpty() || instruction.sign == Instruction.FINISH) {
-                    val finalText = when {
+                    val baseText = when {
                         instruction.sign == Instruction.FINISH && description.isEmpty() -> "הגעת ליעד"
+                        idx == 0 && initialCompassDir != null -> {
+                            val hasTurn = description.contains("ימינה") ||
+                                description.contains("שמאלה") ||
+                                description.contains("כיכר") ||
+                                description.contains("מעגל")
+                            if (hasTurn) {
+                                "$description (לכיוון $initialCompassDir)"
+                            } else if (streetName != null) {
+                                "צא לדרך לכיוון $initialCompassDir אל $streetName"
+                            } else {
+                                "צא לדרך לכיוון $initialCompassDir"
+                            }
+                        }
                         else -> description
                     }
+
+                    val finalText = if (
+                        streetName != null &&
+                        instruction.sign != Instruction.FINISH &&
+                        !baseText.contains(streetName)
+                    ) {
+                        "$baseText אל $streetName"
+                    } else {
+                        baseText
+                    }
+
                     instructions.add(
                         WalkingInstruction(
                             text = finalText,
@@ -370,7 +643,7 @@ class GraphHopperWalkingRouter(context: Context) {
             val distanceMeters = bestPath.distance
             val estimatedSeconds = (bestPath.time / 1000.0).roundToInt().coerceAtLeast(1)
 
-            WalkingRouteResult.Success(
+            val result = WalkingRouteResult.Success(
                 WalkingRoute(
                     nodeIds = emptyList(),
                     points = points,
@@ -379,6 +652,10 @@ class GraphHopperWalkingRouter(context: Context) {
                     estimatedSeconds = estimatedSeconds
                 )
             )
+            synchronized(cacheLock) {
+                routeCache[cacheKey] = result
+            }
+            result
         } catch (_: Throwable) {
             WalkingRouteResult.NoRoute
         }
