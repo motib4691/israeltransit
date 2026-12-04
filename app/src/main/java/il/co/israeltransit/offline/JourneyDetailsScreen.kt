@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.database.TransitRepository
@@ -62,7 +63,10 @@ import org.maplibre.geojson.Point
 import java.io.File
 import java.time.Duration
 import java.time.format.DateTimeFormatter
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val journeyTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -111,6 +115,61 @@ private fun JourneyHomeIconGraphic(
     }
 }
 
+private fun formatStopNameWithCode(name: String, stopCode: String, stopId: String = ""): String {
+    if (stopId.startsWith("coord:") || stopId.startsWith("place:") || stopId.startsWith("city:")) {
+        return name
+    }
+    val code = stopCode.trim().takeIf { it.isNotEmpty() }
+        ?: stopId.takeIf { it.isNotEmpty() && it.all { ch -> ch.isDigit() } }
+    return if (!code.isNullOrBlank() && !name.contains("($code)")) {
+        "$name ($code)"
+    } else {
+        name
+    }
+}
+
+private data class SegmentProjection(
+    val segmentIndex: Int,
+    val t: Double,
+    val projLat: Double,
+    val projLon: Double,
+    val distMeters: Double
+)
+
+private fun projectOntoShapeSegments(
+    shapePoints: List<Pair<Double, Double>>,
+    targetLat: Double,
+    targetLon: Double,
+    startSegIdx: Int = 0
+): SegmentProjection {
+    val cosLat = cos(Math.toRadians(targetLat)).coerceAtLeast(0.1)
+    var best = SegmentProjection(
+        segmentIndex = startSegIdx.coerceIn(0, (shapePoints.size - 2).coerceAtLeast(0)),
+        t = 0.0,
+        projLat = shapePoints[startSegIdx.coerceIn(0, shapePoints.lastIndex)].first,
+        projLon = shapePoints[startSegIdx.coerceIn(0, shapePoints.lastIndex)].second,
+        distMeters = Double.MAX_VALUE
+    )
+
+    for (i in startSegIdx until shapePoints.lastIndex) {
+        val (aLat, aLon) = shapePoints[i]
+        val (bLat, bLon) = shapePoints[i + 1]
+        val abx = (bLon - aLon) * cosLat
+        val aby = bLat - aLat
+        val apx = (targetLon - aLon) * cosLat
+        val apy = targetLat - aLat
+        val lenSq = abx * abx + aby * aby
+        val t = if (lenSq > 1e-14) ((apx * abx + apy * aby) / lenSq).coerceIn(0.0, 1.0) else 0.0
+        val pLat = aLat + t * (bLat - aLat)
+        val pLon = aLon + t * (bLon - aLon)
+        val dist = TransitRouteEngine.calculateDistanceMeters(targetLat, targetLon, pLat, pLon) ?: continue
+        if (dist < best.distMeters) {
+            best = SegmentProjection(i, t, pLat, pLon, dist)
+        }
+    }
+    return best
+}
+
 private fun sliceShapeToEndpoints(
     shapePoints: List<Pair<Double, Double>>,
     fromLat: Double?,
@@ -121,35 +180,163 @@ private fun sliceShapeToEndpoints(
     if (shapePoints.size < 2 || fromLat == null || fromLon == null || toLat == null || toLon == null) {
         return shapePoints
     }
-    var bestStartIdx = 0
-    var bestStartDist = Double.MAX_VALUE
-    for (i in shapePoints.indices) {
-        val d = TransitRouteEngine.calculateDistanceMeters(fromLat, fromLon, shapePoints[i].first, shapePoints[i].second)
-            ?: continue
-        if (d < bestStartDist) {
-            bestStartDist = d
-            bestStartIdx = i
+
+    val startProj = projectOntoShapeSegments(shapePoints, fromLat, fromLon, 0)
+    val endProj = projectOntoShapeSegments(shapePoints, toLat, toLon, startProj.segmentIndex)
+
+    if (endProj.segmentIndex < startProj.segmentIndex ||
+        (endProj.segmentIndex == startProj.segmentIndex && endProj.t <= startProj.t)
+    ) {
+        return listOf(fromLat to fromLon, toLat to toLon)
+    }
+
+    val result = ArrayList<Pair<Double, Double>>(endProj.segmentIndex - startSegIdxSafe(startProj.segmentIndex) + 4)
+    result.add(startProj.projLat to startProj.projLon)
+
+    if (endProj.segmentIndex > startProj.segmentIndex) {
+        for (i in (startProj.segmentIndex + 1)..endProj.segmentIndex) {
+            result.add(shapePoints[i])
         }
     }
-    var bestEndIdx = shapePoints.lastIndex
-    var bestEndDist = Double.MAX_VALUE
-    for (i in bestStartIdx until shapePoints.size) {
-        val d = TransitRouteEngine.calculateDistanceMeters(toLat, toLon, shapePoints[i].first, shapePoints[i].second)
-            ?: continue
-        if (d < bestEndDist) {
-            bestEndDist = d
-            bestEndIdx = i
+    result.add(endProj.projLat to endProj.projLon)
+
+    return if (result.size >= 2) result else listOf(fromLat to fromLon, toLat to toLon)
+}
+
+private fun startSegIdxSafe(idx: Int): Int = idx.coerceAtLeast(0)
+
+private fun bearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val phi1 = Math.toRadians(lat1)
+    val phi2 = Math.toRadians(lat2)
+    val dLambda = Math.toRadians(lon2 - lon1)
+    val y = sin(dLambda) * cos(phi2)
+    val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLambda)
+    return (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
+}
+
+private fun compassTextHebrew(bearing: Double): String {
+    val sector = (((bearing % 360.0) + 360.0) % 360.0 + 22.5).toInt() / 45 % 8
+    return when (sector) {
+        0 -> "צפונה"
+        1 -> "צפון-מזרחה"
+        2 -> "מזרחה"
+        3 -> "דרום-מזרחה"
+        4 -> "דרומה"
+        5 -> "דרום-מערבה"
+        6 -> "מערבה"
+        else -> "צפון-מערבה"
+    }
+}
+
+private fun computeArrivalHeadingDegrees(points: List<Pair<Double, Double>>): Double? {
+    if (points.size < 2) return null
+    val end = points.last()
+    for (i in (points.lastIndex - 1) downTo 0) {
+        val prev = points[i]
+        val d = TransitRouteEngine.calculateDistanceMeters(prev.first, prev.second, end.first, end.second) ?: continue
+        if (d >= 12.0 || i == 0) {
+            return if (d >= 2.0) bearingDegrees(prev.first, prev.second, end.first, end.second) else null
         }
     }
-    return if (bestEndIdx > bestStartIdx) {
-        shapePoints.subList(bestStartIdx, bestEndIdx + 1)
+    return null
+}
+
+private fun computeWalkStartHeadingDegrees(route: WalkingRoute): Double? {
+    val pts = route.points
+    if (pts.size < 2) return null
+    val start = pts.first()
+    for (i in 1 until pts.size) {
+        val next = pts[i]
+        val d = TransitRouteEngine.calculateDistanceMeters(start.latitude, start.longitude, next.latitude, next.longitude)
+            ?: continue
+        if (d >= 10.0 || i == pts.lastIndex) {
+            return if (d >= 2.0) bearingDegrees(start.latitude, start.longitude, next.latitude, next.longitude) else null
+        }
+    }
+    return null
+}
+
+private fun buildExitDirectionInstruction(
+    route: WalkingRoute?,
+    busArrivalHeading: Double?,
+    fromLat: Double?,
+    fromLon: Double?,
+    toLat: Double?,
+    toLon: Double?,
+    isExitingTransit: Boolean
+): WalkingInstruction? {
+    val walkHeading = route?.let { computeWalkStartHeadingDegrees(it) }
+        ?: if (fromLat != null && fromLon != null && toLat != null && toLon != null) {
+            val d = TransitRouteEngine.calculateDistanceMeters(fromLat, fromLon, toLat, toLon) ?: 0.0
+            if (d >= 2.0) bearingDegrees(fromLat, fromLon, toLat, toLon) else null
+        } else null
+
+    walkHeading ?: return null
+    val compass = compassTextHebrew(walkHeading)
+
+    if (isExitingTransit && busArrivalHeading != null) {
+        val diff = ((walkHeading - busArrivalHeading + 540.0) % 360.0) - 180.0
+        val relativeTurn = when {
+            diff in -40.0..40.0 -> "המשך ישר (עם כיוון הנסיעה)"
+            diff in 40.0..140.0 -> "פנה ימינה ביציאה מהתחנה"
+            diff in -140.0..-40.0 -> "פנה שמאלה ביציאה מהתחנה"
+            else -> "פנה לאחור (נגד כיוון הנסיעה)"
+        }
+        val firstStreet = route?.instructions?.firstOrNull()?.streetName?.let { " אל $it" } ?: ""
+        return WalkingInstruction(
+            text = "$relativeTurn ($compass)$firstStreet",
+            distanceMeters = 0.0,
+            streetName = null
+        )
+    }
+
+    if (route == null) {
+        return WalkingInstruction(
+            text = "צא לכיוון $compass לעבר היעד",
+            distanceMeters = TransitRouteEngine.calculateDistanceMeters(fromLat, fromLon, toLat, toLon) ?: 0.0,
+            streetName = null
+        )
+    }
+    return null
+}
+
+private fun enhanceInstructions(
+    route: WalkingRoute?,
+    busArrivalHeading: Double?,
+    fromLat: Double?,
+    fromLon: Double?,
+    toLat: Double?,
+    toLon: Double?,
+    isExitingTransit: Boolean
+): List<WalkingInstruction> {
+    val base = route?.instructions.orEmpty()
+    val exitHint = buildExitDirectionInstruction(
+        route = route,
+        busArrivalHeading = busArrivalHeading,
+        fromLat = fromLat,
+        fromLon = fromLon,
+        toLat = toLat,
+        toLon = toLon,
+        isExitingTransit = isExitingTransit
+    ) ?: return base
+
+    if (base.isEmpty()) return listOf(exitHint)
+    return if (isExitingTransit) {
+        val first = base.first()
+        val firstWithoutRedundantPrefix = if (first.text.startsWith("צא לדרך")) {
+            base.drop(1)
+        } else {
+            base
+        }
+        listOf(exitHint) + firstWithoutRedundantPrefix
     } else {
-        shapePoints
+        base
     }
 }
 
 private fun instructionDirectionSymbol(text: String): String {
     return when {
+        text.contains("לאחור") -> "↩"
         text.contains("ימינה") -> "↱"
         text.contains("שמאלה") -> "↰"
         text.contains("כיכר") || text.contains("מעגל") -> "↻"
@@ -228,9 +415,8 @@ private fun WalkTimelineSection(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = instructions.isNotEmpty()) { expanded = !expanded }
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -244,31 +430,19 @@ private fun WalkTimelineSection(
                         color = walkGreen,
                         modifier = Modifier.weight(1f)
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = walkGreen.copy(alpha = 0.14f)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = walkGreen.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = "$walkMinutes דק' · $distanceMeters מ'",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = walkGreen,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                        if (instructions.isNotEmpty()) {
-                            Text(
-                                text = if (expanded) "▲" else "▼",
-                                fontSize = 11.sp,
-                                color = walkGreen
-                            )
-                        }
+                        Text(
+                            text = "$walkMinutes דק' · $distanceMeters מ'",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = walkGreen,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
                     }
                 }
 
@@ -278,37 +452,87 @@ private fun WalkTimelineSection(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                AnimatedVisibility(visible = expanded && instructions.isNotEmpty()) {
-                    Column(
+                if (instructions.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = walkGreen.copy(alpha = 0.11f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            .clickable { expanded = !expanded }
                     ) {
-                        HorizontalDivider(color = walkGreen.copy(alpha = 0.2f))
-                        instructions.forEach { inst ->
-                            val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = instructionDirectionSymbol(inst.text),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = walkGreen
-                                )
-                                Text(
-                                    text = "${inst.text}$distSuffix",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "הוראות הליכה",
+                                fontSize = 12.sp,
+                                color = walkGreen,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = if (expanded) "הסתר הוראות ▲" else "הצג הוראות ▼",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = walkGreen,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = expanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            HorizontalDivider(color = walkGreen.copy(alpha = 0.2f))
+                            instructions.forEach { inst ->
+                                val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = instructionDirectionSymbol(inst.text),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = walkGreen
+                                    )
+                                    Text(
+                                        text = "${inst.text}$distSuffix",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private fun formatJourneyDetailsSummaryHeader(
+    journey: TransitRouteEngine.Journey,
+    totalWalkMins: Long
+): String {
+    if (journey.legs.isEmpty()) return "הליכה רגלית בלבד"
+    if (journey.legs.size == 1 && totalWalkMins == 0L) return "מסלול ישיר"
+    val busLabel = if (journey.legs.size == 1) "אוטובוס אחד" else "${journey.legs.size} אוטובוסים"
+    return if (totalWalkMins > 0L) {
+        val walkText = if (totalWalkMins == 1L) "דקה אחת" else "$totalWalkMins דקות"
+        "$busLabel, הליכה $walkText"
+    } else {
+        busLabel
     }
 }
 
@@ -324,6 +548,7 @@ fun JourneyDetailsScreen(
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
+    val scrollState = rememberScrollState()
 
     var isMapFullScreen by remember { mutableStateOf(false) }
     var fareInfoToShow by remember { mutableStateOf<FareResult?>(null) }
@@ -490,10 +715,37 @@ fun JourneyDetailsScreen(
         legVisualDataMap = visualsComputed
     }
 
+    fun buildConnectedWalkPoints(
+        ghRoute: WalkingRoute?,
+        fromLat: Double?,
+        fromLon: Double?,
+        toLat: Double?,
+        toLon: Double?,
+        allBoundsCoords: MutableList<LatLng>
+    ): List<Point> {
+        val pts = ArrayList<Point>()
+        if (fromLat != null && fromLon != null) {
+            allBoundsCoords.add(LatLng(fromLat, fromLon))
+            pts.add(Point.fromLngLat(fromLon, fromLat))
+        }
+        if (ghRoute != null && ghRoute.points.isNotEmpty()) {
+            ghRoute.points.forEach { wp ->
+                allBoundsCoords.add(LatLng(wp.latitude, wp.longitude))
+                pts.add(Point.fromLngLat(wp.longitude, wp.latitude))
+            }
+        }
+        if (toLat != null && toLon != null) {
+            allBoundsCoords.add(LatLng(toLat, toLon))
+            pts.add(Point.fromLngLat(toLon, toLat))
+        }
+        return pts
+    }
+
     fun drawDetailedRouteOnMap(
         map: MapLibreMap,
         walks: Map<String, WalkingRoute>,
-        visuals: Map<Int, LegPatternVisualData>
+        visuals: Map<Int, LegPatternVisualData>,
+        fullScreen: Boolean
     ) {
         map.getStyle { style ->
             if (!style.isFullyLoaded) return@getStyle
@@ -501,6 +753,7 @@ fun JourneyDetailsScreen(
             val allBoundsCoords = mutableListOf<LatLng>()
             val transitLineFeatures = mutableListOf<Feature>()
             val walkLineFeatures = mutableListOf<Feature>()
+            val intermediateStopFeatures = mutableListOf<Feature>()
             val markerFeatures = mutableListOf<Feature>()
 
             journey.initialWalk?.let { iw ->
@@ -518,25 +771,16 @@ fun JourneyDetailsScreen(
                         }
                     )
                 }
-                val ghWalk = walks["initial"]
-                if (ghWalk != null && ghWalk.points.size >= 2) {
-                    val pts = ghWalk.points.map {
-                        allBoundsCoords.add(LatLng(it.latitude, it.longitude))
-                        Point.fromLngLat(it.longitude, it.latitude)
-                    }
+                val pts = buildConnectedWalkPoints(
+                    ghRoute = walks["initial"],
+                    fromLat = iw.fromLat,
+                    fromLon = iw.fromLon,
+                    toLat = iw.toLat,
+                    toLon = iw.toLon,
+                    allBoundsCoords = allBoundsCoords
+                )
+                if (pts.size >= 2) {
                     walkLineFeatures.add(Feature.fromGeometry(LineString.fromLngLats(pts)))
-                } else if (iw.toLat != null && iw.toLon != null) {
-                    allBoundsCoords.add(LatLng(iw.toLat, iw.toLon))
-                    walkLineFeatures.add(
-                        Feature.fromGeometry(
-                            LineString.fromLngLats(
-                                listOf(
-                                    Point.fromLngLat(iw.fromLon, iw.fromLat),
-                                    Point.fromLngLat(iw.toLon, iw.toLat)
-                                )
-                            )
-                        )
-                    )
                 }
             }
 
@@ -556,6 +800,20 @@ fun JourneyDetailsScreen(
                         if (leg.toLat != null && leg.toLon != null) {
                             allBoundsCoords.add(LatLng(leg.toLat, leg.toLon))
                             add(Point.fromLngLat(leg.toLon, leg.toLat))
+                        }
+                    }
+                }
+
+                // תחנות ביניים (נקודות קטנות מתחת לתחנות העלייה/ירידה)
+                if (visual != null && visual.intermediateStops.size > 2) {
+                    for (sIdx in 1 until visual.intermediateStops.lastIndex) {
+                        val st = visual.intermediateStops[sIdx]
+                        val sLat = st.latitude
+                        val sLon = st.longitude
+                        if (sLat != null && sLon != null) {
+                            intermediateStopFeatures.add(
+                                Feature.fromGeometry(Point.fromLngLat(sLon, sLat))
+                            )
                         }
                     }
                 }
@@ -589,24 +847,16 @@ fun JourneyDetailsScreen(
                     val tLat = tw?.toLat ?: nextLeg.fromLat
                     val tLon = tw?.toLon ?: nextLeg.fromLon
                     if (tw != null || leg.toStopId != nextLeg.fromStopId) {
-                        val ghTransfer = walks["transfer_$idx"]
-                        if (ghTransfer != null && ghTransfer.points.size >= 2) {
-                            val pts = ghTransfer.points.map {
-                                allBoundsCoords.add(LatLng(it.latitude, it.longitude))
-                                Point.fromLngLat(it.longitude, it.latitude)
-                            }
+                        val pts = buildConnectedWalkPoints(
+                            ghRoute = walks["transfer_$idx"],
+                            fromLat = fLat,
+                            fromLon = fLon,
+                            toLat = tLat,
+                            toLon = tLon,
+                            allBoundsCoords = allBoundsCoords
+                        )
+                        if (pts.size >= 2) {
                             walkLineFeatures.add(Feature.fromGeometry(LineString.fromLngLats(pts)))
-                        } else if (fLat != null && fLon != null && tLat != null && tLon != null) {
-                            walkLineFeatures.add(
-                                Feature.fromGeometry(
-                                    LineString.fromLngLats(
-                                        listOf(
-                                            Point.fromLngLat(fLon, fLat),
-                                            Point.fromLngLat(tLon, tLat)
-                                        )
-                                    )
-                                )
-                            )
                         }
                     }
                 }
@@ -621,32 +871,25 @@ fun JourneyDetailsScreen(
                         }
                     )
                 }
-                val ghFinal = walks["final"]
-                if (ghFinal != null && ghFinal.points.size >= 2) {
-                    val pts = ghFinal.points.map {
-                        allBoundsCoords.add(LatLng(it.latitude, it.longitude))
-                        Point.fromLngLat(it.longitude, it.latitude)
-                    }
+                val pts = buildConnectedWalkPoints(
+                    ghRoute = walks["final"],
+                    fromLat = fw.fromLat,
+                    fromLon = fw.fromLon,
+                    toLat = fw.toLat,
+                    toLon = fw.toLon,
+                    allBoundsCoords = allBoundsCoords
+                )
+                if (pts.size >= 2) {
                     walkLineFeatures.add(Feature.fromGeometry(LineString.fromLngLats(pts)))
-                } else if (fw.fromLat != null && fw.fromLon != null && fw.toLat != null && fw.toLon != null) {
-                    walkLineFeatures.add(
-                        Feature.fromGeometry(
-                            LineString.fromLngLats(
-                                listOf(
-                                    Point.fromLngLat(fw.fromLon, fw.fromLat),
-                                    Point.fromLngLat(fw.toLon, fw.toLat)
-                                )
-                            )
-                        )
-                    )
                 }
             }
 
             if (allBoundsCoords.size >= 2) {
                 val boundsBuilder = LatLngBounds.Builder()
                 allBoundsCoords.forEach { boundsBuilder.include(it) }
+                val paddingPx = if (fullScreen) 110 else 55
                 try {
-                    map.easeCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 90), 900)
+                    map.easeCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), paddingPx), 800)
                 } catch (_: Exception) {
                     map.easeCamera(CameraUpdateFactory.newLatLngZoom(allBoundsCoords.first(), 13.5))
                 }
@@ -683,6 +926,20 @@ fun JourneyDetailsScreen(
                 )
             )
 
+            val interSourceId = "journey-intermediate-stops-source"
+            val interLayerId = "journey-intermediate-stops-layer"
+            if (style.getLayer(interLayerId) != null) style.removeLayer(interLayerId)
+            if (style.getSource(interSourceId) != null) style.removeSource(interSourceId)
+            style.addSource(GeoJsonSource(interSourceId, FeatureCollection.fromFeatures(intermediateStopFeatures)))
+            style.addLayer(
+                CircleLayer(interLayerId, interSourceId).withProperties(
+                    circleColor("#1976D2"),
+                    circleRadius(4.2f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(1.5f)
+                )
+            )
+
             val stopsSourceId = "journey-stops-source"
             val stopsLayerId = "journey-stops-layer"
             if (style.getLayer(stopsLayerId) != null) style.removeLayer(stopsLayerId)
@@ -699,621 +956,721 @@ fun JourneyDetailsScreen(
         }
     }
 
-    LaunchedEffect(journeyMapInstance, walkingRoutesMap, legVisualDataMap, journey) {
+    LaunchedEffect(journeyMapInstance, walkingRoutesMap, legVisualDataMap, journey, isMapFullScreen) {
         journeyMapInstance?.let { map ->
-            drawDetailedRouteOnMap(map, walkingRoutesMap, legVisualDataMap)
+            drawDetailedRouteOnMap(map, walkingRoutesMap, legVisualDataMap, isMapFullScreen)
         }
     }
 
-    if (isMapFullScreen) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            OfflineMapView(
-                pmtilesFile = mapFile,
-                modifier = Modifier.fillMaxSize(),
-                initialLatitude = initialLat,
-                initialLongitude = initialLon,
-                initialZoom = 13.0,
-                onMapReady = { map ->
-                    journeyMapInstance = map
-                    drawDetailedRouteOnMap(map, walkingRoutesMap, legVisualDataMap)
-                }
-            )
-            FilledTonalButton(
-                onClick = { isMapFullScreen = false },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp),
-                shape = RoundedCornerShape(20.dp)
-            ) {
-                Text(stringResource(R.string.ui_28ae89))
-            }
-        }
-        return
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // כותרת המסך וכפתור בית קומפקטי לחזרה למסך הראשי
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                stringResource(R.string.ui_1a22ab),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedIconButton(
-                onClick = onGoHome,
-                modifier = Modifier.size(42.dp),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            // כותרת המסך וכפתור בית קומפקטי לחזרה למסך הראשי
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                JourneyHomeIconGraphic(tint = MaterialTheme.colorScheme.primary)
-            }
-        }
-
-        // כרטיס סיכום המסלול העליון
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-            elevation = CardDefaults.cardElevation(2.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Text(
+                    stringResource(R.string.ui_1a22ab),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedIconButton(
+                    onClick = onGoHome,
+                    modifier = Modifier.size(42.dp),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    Column {
-                        Text(
-                            text = "${journey.departureAt.format(journeyTimeFormatter)} ← ${journey.arrivalAt.format(journeyTimeFormatter)}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val transfersText = when {
-                            isWalkOnly -> "הליכה רגלית בלבד"
-                            journey.transfers == 0 && journey.legs.size == 1 -> "מסלול ישיר"
-                            journey.transfers == 1 -> "החלפה אחת"
-                            else -> "${journey.transfers} החלפות"
-                        }
-                        Text(
-                            text = transfersText,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    JourneyHomeIconGraphic(tint = MaterialTheme.colorScheme.primary)
+                }
+            }
 
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+            // כרטיס סיכום המסלול העליון
+            val totalWalkMinsSummary = (journey.initialWalk?.walkMinutes ?: 0L) +
+                (journey.finalWalk?.walkMinutes ?: 0L) +
+                journey.transferWalks.values.sumOf { it.walkMinutes }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                elevation = CardDefaults.cardElevation(2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${journey.durationMinutes} דק'",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
-                ) {
-                    journey.initialWalk?.let {
-                        WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
-                        if (journey.legs.isNotEmpty()) {
-                            Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        } else {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "הליכה רגלית (${journey.durationMinutes} דק')",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.secondary
+                                text = "${journey.departureAt.format(journeyTimeFormatter)} ← ${journey.arrivalAt.format(journeyTimeFormatter)}",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = formatJourneyDetailsSummaryHeader(journey, totalWalkMinsSummary),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = "${journey.durationMinutes} דק'",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                     }
-                    journey.legs.forEachIndexed { idx, leg ->
-                        val badgeLabel = leg.lineNumber.ifBlank {
-                            if (leg.isHeavyRail) "רכבת" else leg.lineName.take(10)
-                        }
-                        TransitLineBadge(
-                            lineNumber = badgeLabel,
-                            agencyName = leg.agencyName,
-                            routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3"
-                        )
-                        if (idx < journey.legs.lastIndex) {
-                            Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            val nextLeg = journey.legs[idx + 1]
-                            if (journey.transferWalks.containsKey(idx) || leg.toStopId != nextLeg.fromStopId) {
-                                WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically
+                    ) {
+                        journey.initialWalk?.let {
+                            WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+                            if (journey.legs.isNotEmpty()) {
                                 Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            } else {
+                                Text(
+                                    text = "הליכה רגלית (${journey.durationMinutes} דק')",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
                             }
                         }
-                    }
-                    journey.finalWalk?.let {
-                        Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            val summary = buildString {
-                                append("פירוט מסלול נסיעה:\n")
-                                append("יציאה: ${journey.departureAt.format(journeyTimeFormatter)} | הגעה: ${journey.arrivalAt.format(journeyTimeFormatter)} (${journey.durationMinutes} דק')\n\n")
-                                journey.initialWalk?.let { iw ->
-                                    val dist = walkingRoutesMap["initial"]?.distanceMeters?.roundToInt() ?: iw.distanceMeters.roundToInt()
-                                    val walkTitle = if (isWalkOnly) "הליכה רגלית ליעד" else "הליכה לתחנה"
-                                    append("$walkTitle: מ-${iw.fromName} ל-${iw.toStopName} (כ-$dist מ', ${iw.walkMinutes} דק')\n")
-                                    walkingRoutesMap["initial"]?.instructions?.forEach { inst ->
-                                        append("  • ${inst.text} (${inst.distanceMeters.roundToInt()} מ')\n")
-                                    }
-                                    append("\n")
+                        journey.legs.forEachIndexed { idx, leg ->
+                            val badgeLabel = leg.lineNumber.ifBlank {
+                                if (leg.isHeavyRail) "רכבת" else leg.lineName.take(10)
+                            }
+                            TransitLineBadge(
+                                lineNumber = badgeLabel,
+                                agencyName = leg.agencyName,
+                                routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3"
+                            )
+                            if (idx < journey.legs.lastIndex) {
+                                Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                val nextLeg = journey.legs[idx + 1]
+                                if (journey.transferWalks.containsKey(idx) || leg.toStopId != nextLeg.fromStopId) {
+                                    WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+                                    Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
-                                journey.legs.forEachIndexed { i, leg ->
-                                    val lineTitle = if (leg.lineNumber.isNotBlank()) "קו ${leg.lineNumber}" else leg.lineName.ifBlank { "רכבת" }
-                                    append("${i + 1}. $lineTitle (${leg.agencyName})\n")
-                                    append("   עליה: ${leg.fromStopName} בשעה ${leg.departureAt.format(journeyTimeFormatter)}\n")
-                                    append("   ירידה: ${leg.toStopName} בשעה ${leg.arrivalAt.format(journeyTimeFormatter)}\n")
-                                    walkingRoutesMap["transfer_$i"]?.let { tr ->
-                                        append("   הליכה להחלפה (${tr.distanceMeters.roundToInt()} מ'):\n")
-                                        tr.instructions.forEach { inst ->
-                                            append("     • ${inst.text} (${inst.distanceMeters.roundToInt()} מ')\n")
+                            }
+                        }
+                        journey.finalWalk?.let {
+                            Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                val summary = buildString {
+                                    append("פירוט מסלול נסיעה:\n")
+                                    append("יציאה: ${journey.departureAt.format(journeyTimeFormatter)} | הגעה: ${journey.arrivalAt.format(journeyTimeFormatter)} (${journey.durationMinutes} דק')\n\n")
+                                    journey.initialWalk?.let { iw ->
+                                        val ghInit = walkingRoutesMap["initial"]
+                                        val dist = ghInit?.distanceMeters?.roundToInt() ?: iw.distanceMeters.roundToInt()
+                                        val walkTitle = if (isWalkOnly) "הליכה רגלית ליעד" else "הליכה לתחנה"
+                                        val toLabel = formatStopNameWithCode(iw.toStopName, iw.toStopCode, iw.toStopId)
+                                        append("$walkTitle: מ-${iw.fromName} ל-$toLabel (כ-$dist מ', ${iw.walkMinutes} דק')\n")
+                                        enhanceInstructions(
+                                            route = ghInit,
+                                            busArrivalHeading = null,
+                                            fromLat = iw.fromLat,
+                                            fromLon = iw.fromLon,
+                                            toLat = iw.toLat,
+                                            toLon = iw.toLon,
+                                            isExitingTransit = false
+                                        ).forEach { inst ->
+                                            append("  • ${inst.text} (${inst.distanceMeters.roundToInt()} מ')\n")
+                                        }
+                                        append("\n")
+                                    }
+                                    journey.legs.forEachIndexed { i, leg ->
+                                        val lineTitle = if (leg.lineNumber.isNotBlank()) "קו ${leg.lineNumber}" else leg.lineName.ifBlank { "רכבת" }
+                                        val fromLabel = formatStopNameWithCode(leg.fromStopName, leg.fromStopCode, leg.fromStopId)
+                                        val toLabel = formatStopNameWithCode(leg.toStopName, leg.toStopCode, leg.toStopId)
+                                        append("${i + 1}. $lineTitle (${leg.agencyName})\n")
+                                        append("   עליה: $fromLabel בשעה ${leg.departureAt.format(journeyTimeFormatter)}\n")
+                                        append("   ירידה: $toLabel בשעה ${leg.arrivalAt.format(journeyTimeFormatter)}\n")
+                                        walkingRoutesMap["transfer_$i"]?.let { tr ->
+                                            append("   הליכה להחלפה (${tr.distanceMeters.roundToInt()} מ'):\n")
+                                            val busHeading = legVisualDataMap[i]?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
+                                            val nextLeg = journey.legs.getOrNull(i + 1)
+                                            enhanceInstructions(
+                                                route = tr,
+                                                busArrivalHeading = busHeading,
+                                                fromLat = leg.toLat,
+                                                fromLon = leg.toLon,
+                                                toLat = nextLeg?.fromLat,
+                                                toLon = nextLeg?.fromLon,
+                                                isExitingTransit = true
+                                            ).forEach { inst ->
+                                                val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                                append("     • ${inst.text}$distSuffix\n")
+                                            }
+                                        }
+                                    }
+                                    journey.finalWalk?.let { fw ->
+                                        val ghFin = walkingRoutesMap["final"]
+                                        val dist = ghFin?.distanceMeters?.roundToInt() ?: fw.distanceMeters.roundToInt()
+                                        val fromLabel = formatStopNameWithCode(fw.fromStopName, fw.fromStopCode, fw.fromStopId)
+                                        val toLabel = formatStopNameWithCode(fw.toStopName, fw.toStopCode, fw.toStopId)
+                                        append("הליכה מסכמת ליעד: כ-$dist מ' (${fw.walkMinutes} דק') מ-$fromLabel ל-$toLabel\n")
+                                        val lastHeading = legVisualDataMap[journey.legs.lastIndex]?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
+                                        enhanceInstructions(
+                                            route = ghFin,
+                                            busArrivalHeading = lastHeading,
+                                            fromLat = fw.fromLat,
+                                            fromLon = fw.fromLon,
+                                            toLat = fw.toLat,
+                                            toLon = fw.toLon,
+                                            isExitingTransit = !isWalkOnly
+                                        ).forEach { inst ->
+                                            val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                            append("  • ${inst.text}$distSuffix\n")
                                         }
                                     }
                                 }
-                                journey.finalWalk?.let { fw ->
-                                    val dist = walkingRoutesMap["final"]?.distanceMeters?.roundToInt() ?: fw.distanceMeters.roundToInt()
-                                    append("הליכה מסכמת ליעד: כ-$dist מ' (${fw.walkMinutes} דק') מ-${fw.fromStopName} ל-${fw.toStopName}\n")
-                                    walkingRoutesMap["final"]?.instructions?.forEach { inst ->
-                                        append("  • ${inst.text} (${inst.distanceMeters.roundToInt()} מ')\n")
-                                    }
-                                }
-                            }
-                            clipboardManager.setText(AnnotatedString(summary))
-                            Toast.makeText(context, "סיכום הנסיעה הועתק ללוח!", Toast.LENGTH_SHORT).show()
-                        },
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(stringResource(R.string.ui_1f9277), fontSize = 12.sp, maxLines = 1)
-                    }
-
-                    if (fare != null) {
-                        FilledTonalButton(
-                            onClick = { fareInfoToShow = fare },
+                                clipboardManager.setText(AnnotatedString(summary))
+                                Toast.makeText(context, "סיכום הנסיעה הועתק ללוח!", Toast.LENGTH_SHORT).show()
+                            },
                             shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(stringResource(R.string.ui_d10b6d, fare.priceNis), fontSize = 12.sp, maxLines = 1)
+                            Text(
+                                text = stringResource(R.string.ui_1f9277),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (fare != null) {
+                            FilledTonalButton(
+                                onClick = { fareInfoToShow = fare },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ui_d10b6d, fare.priceNis),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // ציר הזמן המלא (Timeline)
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 1. הליכה ראשונית (או הליכה רגלית בלבד)
-            journey.initialWalk?.let { iw ->
-                val ghWalk = walkingRoutesMap["initial"]
-                val distMeters = ghWalk?.distanceMeters?.roundToInt() ?: iw.distanceMeters.roundToInt()
-                val walkMins = ghWalk?.let { kotlin.math.ceil(it.estimatedSeconds / 60.0).toLong().coerceAtLeast(1L) } ?: iw.walkMinutes
-                WalkTimelineSection(
-                    title = if (isWalkOnly) "הליכה רגלית ליעד" else "הליכה לתחנה",
-                    fromToText = "מ-${iw.fromName} ל-${iw.toStopName}",
-                    distanceMeters = distMeters,
-                    walkMinutes = walkMins,
-                    instructions = ghWalk?.instructions.orEmpty(),
-                    defaultExpanded = isWalkOnly
-                )
-            }
+            // ציר הזמן המלא (Timeline)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // 1. הליכה ראשונית (או הליכה רגלית בלבד)
+                journey.initialWalk?.let { iw ->
+                    val ghWalk = walkingRoutesMap["initial"]
+                    val distMeters = ghWalk?.distanceMeters?.roundToInt() ?: iw.distanceMeters.roundToInt()
+                    val walkMins = ghWalk?.let { kotlin.math.ceil(it.estimatedSeconds / 60.0).toLong().coerceAtLeast(1L) } ?: iw.walkMinutes
+                    val toStopLabel = formatStopNameWithCode(iw.toStopName, iw.toStopCode, iw.toStopId)
+                    val initialInstructions = enhanceInstructions(
+                        route = ghWalk,
+                        busArrivalHeading = null,
+                        fromLat = iw.fromLat,
+                        fromLon = iw.fromLon,
+                        toLat = iw.toLat,
+                        toLon = iw.toLon,
+                        isExitingTransit = false
+                    )
+                    WalkTimelineSection(
+                        title = if (isWalkOnly) "הליכה רגלית ליעד" else "הליכה לתחנה",
+                        fromToText = "מ-${iw.fromName} ל-$toStopLabel",
+                        distanceMeters = distMeters,
+                        walkMinutes = walkMins,
+                        instructions = initialInstructions,
+                        defaultExpanded = false
+                    )
+                }
 
-            // 2. מקטעי נסיעה והחלפות
-            journey.legs.forEachIndexed { legIdx, leg ->
-                val opColor = OperatorTheme.getOperatorColor(leg.agencyName)
-                val visual = legVisualDataMap[legIdx]
-                val intermediateStops = visual?.intermediateStops.orEmpty()
-                val stopsLoaded = visual?.loaded == true
-                val rideMinutes = Duration.between(leg.departureAt, leg.arrivalAt).toMinutes().coerceAtLeast(1L)
-                var showIntermediateStops by remember(leg.tripId, legIdx) { mutableStateOf(false) }
+                // 2. מקטעי נסיעה והחלפות
+                journey.legs.forEachIndexed { legIdx, leg ->
+                    val opColor = OperatorTheme.getOperatorColor(leg.agencyName)
+                    val visual = legVisualDataMap[legIdx]
+                    val intermediateStops = visual?.intermediateStops.orEmpty()
+                    val stopsLoaded = visual?.loaded == true
+                    val rideMinutes = Duration.between(leg.departureAt, leg.arrivalAt).toMinutes().coerceAtLeast(1L)
+                    var showIntermediateStops by remember(leg.tripId, legIdx) { mutableStateOf(false) }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column(
+                    val fromStopTitle = formatStopNameWithCode(leg.fromStopName, leg.fromStopCode, leg.fromStopId)
+                    val toStopTitle = formatStopNameWithCode(leg.toStopName, leg.toStopCode, leg.toStopId)
+
+                    Row(
                         modifier = Modifier
-                            .width(28.dp)
-                            .fillMaxHeight(),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .size(14.dp)
-                                .background(MaterialTheme.colorScheme.surface, CircleShape)
-                                .border(3.dp, opColor, CircleShape)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(4.dp)
-                                .weight(1f)
-                                .background(opColor, RoundedCornerShape(2.dp))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .background(opColor, CircleShape)
-                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .width(28.dp)
+                                .fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = OperatorTheme.buildFromToAnnotatedText("מ-${leg.fromStopName}"),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f)
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .background(MaterialTheme.colorScheme.surface, CircleShape)
+                                    .border(3.dp, opColor, CircleShape)
                             )
-                            Text(
-                                text = leg.departureAt.format(journeyTimeFormatter),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = opColor
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .weight(1f)
+                                    .background(opColor, RoundedCornerShape(2.dp))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .background(opColor, CircleShape)
+                                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
                             )
                         }
 
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, opColor.copy(alpha = 0.25f)),
-                            elevation = CardDefaults.cardElevation(1.dp)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    val badgeLabel = leg.lineNumber.ifBlank {
-                                        if (leg.isHeavyRail) "רכבת" else leg.lineName.take(10)
-                                    }
-                                    TransitLineBadge(
-                                        lineNumber = badgeLabel,
-                                        agencyName = leg.agencyName,
-                                        routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3"
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = leg.headsign.ifBlank { leg.lineName },
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = leg.agencyName,
-                                            fontSize = 11.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = OperatorTheme.buildFromToAnnotatedText("מ-$fromStopTitle"),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = leg.departureAt.format(journeyTimeFormatter),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = opColor
+                                )
+                            }
 
-                                val rideMeta = if (intermediateStops.size >= 2) {
-                                    "נסיעה של $rideMinutes דק' · ${intermediateStops.size - 1} תחנות"
-                                } else {
-                                    "נסיעה של $rideMinutes דק'"
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = opColor.copy(alpha = 0.08f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { showIntermediateStops = !showIntermediateStops }
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, opColor.copy(alpha = 0.25f)),
+                                elevation = CardDefaults.cardElevation(1.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Text(
-                                            text = rideMeta,
-                                            fontSize = 12.sp,
-                                            color = opColor,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.weight(1f)
+                                        val badgeLabel = leg.lineNumber.ifBlank {
+                                            if (leg.isHeavyRail) "רכבת" else leg.lineName.take(10)
+                                        }
+                                        TransitLineBadge(
+                                            lineNumber = badgeLabel,
+                                            agencyName = leg.agencyName,
+                                            routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3"
                                         )
-                                        Text(
-                                            text = if (showIntermediateStops) "הסתר תחנות ▲" else "תחנות ביניים ▼",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = opColor,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-
-                                AnimatedVisibility(visible = showIntermediateStops) {
-                                    Column(
-                                        modifier = Modifier
-                                            .padding(top = 4.dp, start = 4.dp, end = 4.dp)
-                                            .fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        if (!stopsLoaded) {
-                                            Text(stringResource(R.string.ui_fbf5b8), style = MaterialTheme.typography.bodySmall)
-                                        } else if (intermediateStops.isEmpty()) {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "לא זמינה רשימת תחנות ביניים לנסיעה זו",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                text = leg.headsign.ifBlank { leg.lineName },
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = leg.agencyName,
+                                                fontSize = 11.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
-                                        } else {
-                                            intermediateStops.forEachIndexed { sIdx, s ->
-                                                val isEndpoint = sIdx == 0 || sIdx == intermediateStops.lastIndex
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(if (isEndpoint) 8.dp else 6.dp)
-                                                            .background(
-                                                                if (isEndpoint) opColor else opColor.copy(alpha = 0.45f),
-                                                                CircleShape
-                                                            )
-                                                    )
-                                                    Text(
-                                                        text = "${s.name} (${s.stopCode})",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        fontWeight = if (isEndpoint) FontWeight.Bold else FontWeight.Normal,
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
+                                        }
+                                    }
+
+                                    val stopSteps = (intermediateStops.size - 1).coerceAtLeast(0)
+                                    val rideMeta = if (intermediateStops.size >= 2) {
+                                        val stopWord = if (stopSteps == 1) "תחנה אחת" else "$stopSteps תחנות"
+                                        "נסיעה של $rideMinutes דק' · $stopWord"
+                                    } else {
+                                        "נסיעה של $rideMinutes דק'"
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = opColor.copy(alpha = 0.08f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showIntermediateStops = !showIntermediateStops }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = rideMeta,
+                                                fontSize = 12.sp,
+                                                color = opColor,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = if (showIntermediateStops) "הסתר תחנות ▲" else "תחנות ביניים ▼",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = opColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+
+                                    AnimatedVisibility(visible = showIntermediateStops) {
+                                        Column(
+                                            modifier = Modifier
+                                                .padding(top = 4.dp, start = 4.dp, end = 4.dp)
+                                                .fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (!stopsLoaded) {
+                                                Text(stringResource(R.string.ui_fbf5b8), style = MaterialTheme.typography.bodySmall)
+                                            } else if (intermediateStops.isEmpty()) {
+                                                Text(
+                                                    text = "לא זמינה רשימת תחנות ביניים לנסיעה זו",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            } else {
+                                                intermediateStops.forEachIndexed { sIdx, s ->
+                                                    val isEndpoint = sIdx == 0 || sIdx == intermediateStops.lastIndex
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(if (isEndpoint) 8.dp else 6.dp)
+                                                                .background(
+                                                                    if (isEndpoint) opColor else opColor.copy(alpha = 0.45f),
+                                                                    CircleShape
+                                                                )
+                                                        )
+                                                        Text(
+                                                            text = "${s.name} (${s.stopCode})",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = if (isEndpoint) FontWeight.Bold else FontWeight.Normal,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = OperatorTheme.buildFromToAnnotatedText("ל-$toStopTitle"),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = leg.arrivalAt.format(journeyTimeFormatter),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = opColor
+                                )
+                            }
+                        }
+                    }
+
+                    if (legIdx < journey.legs.lastIndex) {
+                        val nextLeg = journey.legs[legIdx + 1]
+                        val totalGapMinutes = Duration.between(leg.arrivalAt, nextLeg.departureAt).toMinutes().coerceAtLeast(0)
+                        val tw = journey.transferWalks[legIdx]
+                        val sameStop = tw == null && leg.toStopId == nextLeg.fromStopId
+                        val nextLineLabel = nextLeg.lineNumber.ifBlank {
+                            if (nextLeg.isHeavyRail) "רכבת" else nextLeg.lineName
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = OperatorTheme.buildFromToAnnotatedText("ל-${leg.toStopName}"),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f)
+                        if (sameStop) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(28.dp)
+                                        .fillMaxHeight(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    DottedTimelineLine(
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        modifier = Modifier.fillMaxHeight()
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text("⇄", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "המתנה להחלפה לקו $nextLineLabel באותה תחנה · $totalGapMinutes דק'",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            val ghTransfer = walkingRoutesMap["transfer_$legIdx"]
+                            val distMeters = ghTransfer?.distanceMeters?.roundToInt()
+                                ?: tw?.distanceMeters?.roundToInt()
+                                ?: TransitRouteEngine.calculateDistanceMeters(
+                                    leg.toLat, leg.toLon, nextLeg.fromLat, nextLeg.fromLon
+                                )?.times(1.25)?.roundToInt()
+                                ?: 120
+                            val walkMins = ghTransfer?.let { kotlin.math.ceil(it.estimatedSeconds / 60.0).toLong().coerceAtLeast(1L) }
+                                ?: tw?.walkMinutes
+                                ?: TransitRouteEngine.estimateWalkingMinutes(distMeters.toDouble())
+                            val waitAfterWalk = (totalGapMinutes - walkMins).coerceAtLeast(0L)
+
+                            val nextFromTitle = formatStopNameWithCode(nextLeg.fromStopName, nextLeg.fromStopCode, nextLeg.fromStopId)
+                            val busHeading = visual?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
+                            val transferInstructions = enhanceInstructions(
+                                route = ghTransfer,
+                                busArrivalHeading = busHeading,
+                                fromLat = tw?.fromLat ?: leg.toLat,
+                                fromLon = tw?.fromLon ?: leg.toLon,
+                                toLat = tw?.toLat ?: nextLeg.fromLat,
+                                toLon = tw?.toLon ?: nextLeg.fromLon,
+                                isExitingTransit = true
                             )
-                            Text(
-                                text = leg.arrivalAt.format(journeyTimeFormatter),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = opColor
+
+                            WalkTimelineSection(
+                                title = "הליכה להחלפה לקו $nextLineLabel (המתנה $waitAfterWalk דק')",
+                                fromToText = "מ-$toStopTitle ל-$nextFromTitle",
+                                distanceMeters = distMeters,
+                                walkMinutes = walkMins,
+                                instructions = transferInstructions,
+                                defaultExpanded = false
                             )
                         }
                     }
                 }
 
-                if (legIdx < journey.legs.lastIndex) {
-                    val nextLeg = journey.legs[legIdx + 1]
-                    val waitMinutes = Duration.between(leg.arrivalAt, nextLeg.departureAt).toMinutes().coerceAtLeast(0)
-                    val tw = journey.transferWalks[legIdx]
-                    val sameStop = tw == null && leg.toStopId == nextLeg.fromStopId
-                    val nextLineLabel = nextLeg.lineNumber.ifBlank {
-                        if (nextLeg.isHeavyRail) "רכבת" else nextLeg.lineName
-                    }
+                // 3. הליכה מסכמת ליעד
+                journey.finalWalk?.let { walk ->
+                    val ghFinal = walkingRoutesMap["final"]
+                    val distMeters = ghFinal?.distanceMeters?.roundToInt() ?: walk.distanceMeters.roundToInt()
+                    val walkMins = ghFinal?.let { kotlin.math.ceil(it.estimatedSeconds / 60.0).toLong().coerceAtLeast(1L) } ?: walk.walkMinutes
+                    val fromLabel = formatStopNameWithCode(walk.fromStopName, walk.fromStopCode, walk.fromStopId)
+                    val toLabel = formatStopNameWithCode(walk.toStopName, walk.toStopCode, walk.toStopId)
+                    val lastBusHeading = legVisualDataMap[journey.legs.lastIndex]?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
+                    val finalInstructions = enhanceInstructions(
+                        route = ghFinal,
+                        busArrivalHeading = lastBusHeading,
+                        fromLat = walk.fromLat,
+                        fromLon = walk.fromLon,
+                        toLat = walk.toLat,
+                        toLon = walk.toLon,
+                        isExitingTransit = !isWalkOnly
+                    )
+                    WalkTimelineSection(
+                        title = "הליכה מסכמת ליעד",
+                        fromToText = "מ-$fromLabel ל-$toLabel",
+                        distanceMeters = distMeters,
+                        walkMinutes = walkMins,
+                        instructions = finalInstructions,
+                        defaultExpanded = false
+                    )
+                }
 
-                    if (sameStop) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(IntrinsicSize.Min)
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(28.dp)
-                                    .fillMaxHeight(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                DottedTimelineLine(
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    modifier = Modifier.fillMaxHeight()
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier.size(22.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text("⇄", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                                    }
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "המתנה להחלפה לקו $nextLineLabel באותה תחנה · $waitMinutes דק'",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
+                // סמן הגעה סופית ליעד
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFC62828),
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("🏁", fontSize = 13.sp)
                         }
-                    } else {
-                        val ghTransfer = walkingRoutesMap["transfer_$legIdx"]
-                        val distMeters = ghTransfer?.distanceMeters?.roundToInt()
-                            ?: tw?.distanceMeters?.roundToInt()
-                            ?: TransitRouteEngine.calculateDistanceMeters(
-                                leg.toLat, leg.toLon, nextLeg.fromLat, nextLeg.fromLon
-                            )?.times(1.25)?.roundToInt()
-                            ?: 120
-                        val walkMins = ghTransfer?.let { kotlin.math.ceil(it.estimatedSeconds / 60.0).toLong().coerceAtLeast(1L) }
-                            ?: tw?.walkMinutes
-                            ?: TransitRouteEngine.estimateWalkingMinutes(distMeters.toDouble())
-
-                        WalkTimelineSection(
-                            title = "הליכה להחלפה לקו $nextLineLabel (המתנה $waitMinutes דק')",
-                            fromToText = "מ-${leg.toStopName} ל-${nextLeg.fromStopName}",
-                            distanceMeters = distMeters,
-                            walkMinutes = walkMins,
-                            instructions = ghTransfer?.instructions.orEmpty(),
-                            defaultExpanded = false
+                    }
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val destLabel = when {
+                            journey.finalWalk != null -> formatStopNameWithCode(
+                                journey.finalWalk.toStopName, journey.finalWalk.toStopCode, journey.finalWalk.toStopId
+                            )
+                            lastLeg != null -> formatStopNameWithCode(
+                                lastLeg.toStopName, lastLeg.toStopCode, lastLeg.toStopId
+                            )
+                            journey.initialWalk != null -> formatStopNameWithCode(
+                                journey.initialWalk.toStopName, journey.initialWalk.toStopCode, journey.initialWalk.toStopId
+                            )
+                            else -> ""
+                        }
+                        Text(
+                            text = OperatorTheme.buildFromToAnnotatedText("הגעה ל-$destLabel"),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = journey.arrivalAt.format(journeyTimeFormatter),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = Color(0xFFC62828)
                         )
                     }
                 }
             }
 
-            // 3. הליכה מסכמת ליעד
-            journey.finalWalk?.let { walk ->
-                val ghFinal = walkingRoutesMap["final"]
-                val distMeters = ghFinal?.distanceMeters?.roundToInt() ?: walk.distanceMeters.roundToInt()
-                val walkMins = ghFinal?.let { kotlin.math.ceil(it.estimatedSeconds / 60.0).toLong().coerceAtLeast(1L) } ?: walk.walkMinutes
-                WalkTimelineSection(
-                    title = "הליכה מסכמת ליעד",
-                    fromToText = "מ-${walk.fromStopName} ל-${walk.toStopName}",
-                    distanceMeters = distMeters,
-                    walkMinutes = walkMins,
-                    instructions = ghFinal?.instructions.orEmpty(),
-                    defaultExpanded = false
-                )
-            }
-
-            // סמן הגעה סופית ליעד
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xFFC62828),
-                    modifier = Modifier.size(28.dp)
+            // חלונית המפה המוקטנת בתחתית (מוסרת רק בעת מסך מלא כדי לשמור על גלילה ומניעת כפילות MapView)
+            if (mapStorage.isMapAvailable() && !isMapFullScreen) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("🏁", fontSize = 13.sp)
-                    }
-                }
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val destLabel = journey.finalWalk?.toStopName
-                        ?: lastLeg?.toStopName
-                        ?: journey.initialWalk?.toStopName.orEmpty()
-                    Text(
-                        text = OperatorTheme.buildFromToAnnotatedText("הגעה ל-$destLabel"),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = journey.arrivalAt.format(journeyTimeFormatter),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = Color(0xFFC62828)
-                    )
-                }
-            }
-        }
-
-        // חלונית המפה המוקטנת בתחתית
-        if (mapStorage.isMapAvailable()) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    OfflineMapView(
-                        pmtilesFile = mapFile,
-                        modifier = Modifier.fillMaxSize(),
-                        initialLatitude = initialLat,
-                        initialLongitude = initialLon,
-                        initialZoom = 13.0,
-                        onMapReady = { map ->
-                            journeyMapInstance = map
-                            drawDetailedRouteOnMap(map, walkingRoutesMap, legVisualDataMap)
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        OfflineMapView(
+                            pmtilesFile = mapFile,
+                            modifier = Modifier.fillMaxSize(),
+                            initialLatitude = initialLat,
+                            initialLongitude = initialLon,
+                            initialZoom = 13.0,
+                            onMapReady = { map ->
+                                journeyMapInstance = map
+                                drawDetailedRouteOnMap(map, walkingRoutesMap, legVisualDataMap, false)
+                            }
+                        )
+                        FilledTonalButton(
+                            onClick = { isMapFullScreen = true },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(stringResource(R.string.ui_401142), fontSize = 11.sp)
                         }
-                    )
-                    FilledTonalButton(
-                        onClick = { isMapFullScreen = true },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Text(stringResource(R.string.ui_401142), fontSize = 11.sp)
                     }
                 }
             }
+
+            OutlinedButton(
+                onClick = onBack,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(R.string.ui_fff64f))
+            }
         }
 
-        OutlinedButton(
-            onClick = onBack,
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(stringResource(R.string.ui_fff64f))
+        if (isMapFullScreen && mapStorage.isMapAvailable()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                OfflineMapView(
+                    pmtilesFile = mapFile,
+                    modifier = Modifier.fillMaxSize(),
+                    initialLatitude = initialLat,
+                    initialLongitude = initialLon,
+                    initialZoom = 13.0,
+                    onMapReady = { map ->
+                        journeyMapInstance = map
+                        drawDetailedRouteOnMap(map, walkingRoutesMap, legVisualDataMap, true)
+                    }
+                )
+                FilledTonalButton(
+                    onClick = { isMapFullScreen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text(stringResource(R.string.ui_28ae89))
+                }
+            }
         }
     }
 }
