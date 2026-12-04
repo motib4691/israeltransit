@@ -1,5 +1,6 @@
 package il.co.israeltransit.offline.maps
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.res.stringResource
 import il.co.israeltransit.offline.R
 
@@ -10,10 +11,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,8 +30,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,27 +54,40 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
+import il.co.israeltransit.offline.ui.OperatorTheme
 import il.co.israeltransit.offline.ui.RouteFromButton
 import il.co.israeltransit.offline.ui.RouteToButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -80,6 +103,7 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.Point
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 
 private const val STOP_LAYER_ID = "transit-stops-individual"
 private const val PICKED_PIN_SOURCE_ID = "transit-picked-pin-source"
@@ -160,6 +184,40 @@ private val QUICK_CITIES = listOf(
 )
 
 @Composable
+private fun CompassNeedleIcon(
+    bearingDegrees: Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .size(26.dp)
+            .graphicsLayer { rotationZ = -bearingDegrees }
+    ) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val halfW = size.width * 0.19f
+        val tipOffset = size.height * 0.42f
+
+        val northPath = Path().apply {
+            moveTo(cx, cy - tipOffset)
+            lineTo(cx + halfW, cy)
+            lineTo(cx - halfW, cy)
+            close()
+        }
+        drawPath(path = northPath, color = Color(0xFFD32F2F))
+
+        val southPath = Path().apply {
+            moveTo(cx, cy + tipOffset)
+            lineTo(cx + halfW, cy)
+            lineTo(cx - halfW, cy)
+            close()
+        }
+        drawPath(path = southPath, color = Color(0xFF455A64))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun TransitMapScreen(
     pmtilesFile: File,
     modifier: Modifier = Modifier,
@@ -177,6 +235,9 @@ fun TransitMapScreen(
 ) {
     val context = LocalContext.current
     val applicationContext = context.applicationContext
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val searchFocusRequester = remember { FocusRequester() }
 
     val database = remember(applicationContext) {
         TransitDatabase(applicationContext)
@@ -199,6 +260,10 @@ fun TransitMapScreen(
 
     var activeMap by remember {
         mutableStateOf<MapLibreMap?>(null)
+    }
+
+    var mapBearing by remember {
+        mutableFloatStateOf(0f)
     }
 
     var selectedStop by remember {
@@ -229,7 +294,7 @@ fun TransitMapScreen(
         mutableStateOf<TransitRepository.TransitStop?>(null)
     }
 
-    var isSearchOpen by remember {
+    var isSuggestionsOpen by remember {
         mutableStateOf(false)
     }
 
@@ -247,6 +312,35 @@ fun TransitMapScreen(
 
     var isSearching by remember {
         mutableStateOf(false)
+    }
+
+    var showCityJumpDialog by remember {
+        mutableStateOf(false)
+    }
+
+    var cityDialogQuery by remember {
+        mutableStateOf("")
+    }
+
+    var allJumpCities by remember {
+        mutableStateOf(QUICK_CITIES)
+    }
+
+    var dbCitiesLoaded by remember {
+        mutableStateOf(false)
+    }
+
+    val compactUniqueLineNumbers = remember(selectedLines) {
+        selectedLines
+            .map { it.lineNumber.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sortedWith(
+                compareBy<String>(
+                    { it.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE },
+                    { it }
+                )
+            )
     }
 
     fun updateMapPin(
@@ -310,6 +404,22 @@ fun TransitMapScreen(
         )
     }
 
+    fun resetNorthBearing() {
+        val map = activeMap ?: return
+        val pos = map.cameraPosition
+        map.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(pos.target)
+                    .zoom(pos.zoom)
+                    .tilt(pos.tilt)
+                    .bearing(0.0)
+                    .build()
+            ),
+            450
+        )
+    }
+
     fun handleRouteFromAction(stop: TransitRepository.TransitStop) {
         if (onPlanRouteWithEndpoints != null) {
             pendingOrigin = stop
@@ -369,13 +479,51 @@ fun TransitMapScreen(
         }
     }
 
-    LaunchedEffect(searchQuery, isSearchOpen) {
-        if (!isSearchOpen) return@LaunchedEffect
+    BackHandler(enabled = showCityJumpDialog || isSuggestionsOpen) {
+        if (showCityJumpDialog) {
+            showCityJumpDialog = false
+        } else if (isSuggestionsOpen) {
+            isSuggestionsOpen = false
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        }
+    }
+
+    LaunchedEffect(showCityJumpDialog) {
+        if (showCityJumpDialog && !dbCitiesLoaded) {
+            val dbCities = withTimeoutOrNull(2500L) {
+                withContext(Dispatchers.IO) {
+                    addressRepository.getCitiesWithCoordinates(2000)
+                }
+            }
+            if (!dbCities.isNullOrEmpty()) {
+                val seenNorms = HashSet<String>(QUICK_CITIES.size + dbCities.size)
+                for (qCity in QUICK_CITIES) {
+                    val norm = OperatorTheme.normalizeHebrew(qCity.name)
+                    seenNorms.add(norm)
+                    if (norm == "תלאביביפו") seenNorms.add("תלאביב")
+                }
+                val merged = ArrayList<QuickCityItem>(QUICK_CITIES.size + dbCities.size)
+                merged.addAll(QUICK_CITIES)
+                for (dbCity in dbCities) {
+                    val norm = OperatorTheme.normalizeHebrew(dbCity.title)
+                    if (seenNorms.add(norm)) {
+                        merged.add(QuickCityItem(dbCity.title, dbCity.latitude, dbCity.longitude))
+                    }
+                }
+                allJumpCities = merged
+                dbCitiesLoaded = true
+            }
+        }
+    }
+
+    LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) {
             addressResults = emptyList()
             stopResults = emptyList()
             isSearching = false
+            isSuggestionsOpen = false
         } else {
             delay(180)
             isSearching = true
@@ -433,14 +581,23 @@ fun TransitMapScreen(
     ) {
         { map: MapLibreMap ->
             activeMap = map
+            mapBearing = map.cameraPosition.bearing.toFloat()
+
+            map.addOnCameraMoveListener {
+                mapBearing = map.cameraPosition.bearing.toFloat()
+            }
 
             map.getStyle { style ->
                 val clickListener =
                     MapLibreMap.OnMapClickListener { coordinate ->
-                        if (isSearchOpen) {
-                            isSearchOpen = false
+                        if (isSuggestionsOpen) {
+                            isSuggestionsOpen = false
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
                             return@OnMapClickListener true
                         }
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
 
                         val screenPoint = map.projection.toScreenLocation(coordinate)
 
@@ -511,7 +668,9 @@ fun TransitMapScreen(
 
                 val longClickListener =
                     MapLibreMap.OnMapLongClickListener { coordinate ->
-                        isSearchOpen = false
+                        isSuggestionsOpen = false
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         selectedStop = null
                         showStopActions = false
                         selectedLines = emptyList()
@@ -589,6 +748,104 @@ fun TransitMapScreen(
         }
     }
 
+    if (showCityJumpDialog) {
+        val filteredCities = remember(allJumpCities, cityDialogQuery) {
+            val q = cityDialogQuery.trim()
+            if (q.isEmpty()) {
+                allJumpCities
+            } else {
+                val normQ = OperatorTheme.normalizeHebrew(q)
+                allJumpCities.filter {
+                    it.name.contains(q, ignoreCase = true) ||
+                        OperatorTheme.normalizeHebrew(it.name).contains(normQ)
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showCityJumpDialog = false },
+            title = {
+                Text(
+                    text = "מעבר לעיר",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = cityDialogQuery,
+                        onValueChange = { cityDialogQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("חיפוש עיר או יישוב...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        trailingIcon = {
+                            if (cityDialogQuery.isNotEmpty()) {
+                                IconButton(onClick = { cityDialogQuery = "" }) {
+                                    Text("✕")
+                                }
+                            }
+                        }
+                    )
+
+                    if (filteredCities.isEmpty()) {
+                        Text(
+                            text = "לא נמצאו ערים מתאימות.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp)
+                        ) {
+                            items(filteredCities) { city ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showCityJumpDialog = false
+                                            cityDialogQuery = ""
+                                            animateCameraTo(city.lat, city.lon, 13.5)
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "🏙️ ${city.name}",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.ui_f25f78),
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCityJumpDialog = false }) {
+                    Text(stringResource(R.string.ui_39d88b))
+                }
+            }
+        )
+    }
+
     Box(
         modifier = modifier.fillMaxSize()
     ) {
@@ -602,7 +859,66 @@ fun TransitMapScreen(
             onMapError = onError
         )
 
-        // שורת חיפוש וחזרה בסגנון קלאסי בראש המפה
+        // פקדי מצפן, זום ומיקום צפים בצד המסך (מתחת לשכבת הצעות החיפוש כדי שלא יסתירו תוצאות)
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            AnimatedVisibility(visible = abs(mapBearing) > 1.5f) {
+                FilledTonalIconButton(
+                    onClick = { resetNorthBearing() },
+                    enabled = activeMap != null,
+                    modifier = Modifier.size(48.dp),
+                    shape = CircleShape
+                ) {
+                    CompassNeedleIcon(bearingDegrees = mapBearing)
+                }
+            }
+
+            TransitMapControls(map = activeMap)
+
+            FilledTonalIconButton(
+                onClick = {
+                    if (!locationControl.hasLocationProvider()) {
+                        Toast.makeText(
+                            context,
+                            "לא זמינים במכשיר שירותי מיקום. אפשר להמשיך להשתמש באפליקציה כרגיל.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        val fineGranted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        val coarseGranted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        if (fineGranted || coarseGranted) {
+                            moveToLocation()
+                        } else {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    }
+                },
+                modifier = Modifier.size(48.dp),
+                shape = CircleShape
+            ) {
+                Text("📍", fontSize = 20.sp)
+            }
+        }
+
+        // שורת חיפוש ישירה וכפתור מעבר לעיר בראש המפה
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -624,60 +940,111 @@ fun TransitMapScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (onBack != null) {
-                            IconButton(
-                                onClick = {
-                                    if (isSearchOpen) {
-                                        isSearchOpen = false
-                                    } else {
-                                        onBack()
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    text = if (isSearchOpen) "✕" else "→",
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
+                        Text(
+                            text = "🔍",
+                            fontSize = 15.sp
+                        )
 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { isSearchOpen = true }
-                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                                .clickable {
+                                    searchFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                    if (searchQuery.isNotBlank()) {
+                                        isSuggestionsOpen = true
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Text(
-                                text = if (searchQuery.isBlank()) {
-                                    "🔍 חיפוש רחוב, עיר או תחנה..."
-                                } else {
-                                    searchQuery
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "חיפוש רחוב, עיר או תחנה...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { newValue ->
+                                    searchQuery = newValue
+                                    isSuggestionsOpen = newValue.isNotBlank()
                                 },
-                                color = if (searchQuery.isBlank()) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused && searchQuery.isNotBlank()) {
+                                            isSuggestionsOpen = true
+                                        }
+                                    },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        keyboardController?.hide()
+                                    }
+                                )
                             )
                         }
 
-                        if (searchQuery.isNotBlank()) {
+                        if (searchQuery.isNotEmpty()) {
                             IconButton(
                                 onClick = {
                                     searchQuery = ""
                                     addressResults = emptyList()
                                     stopResults = emptyList()
-                                }
+                                    isSuggestionsOpen = false
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                },
+                                modifier = Modifier.size(32.dp)
                             ) {
-                                Text("✕", fontSize = 14.sp)
+                                Text("✕", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                            ),
+                            modifier = Modifier.clickable {
+                                isSuggestionsOpen = false
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                cityDialogQuery = ""
+                                showCityJumpDialog = true
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("🏙️", fontSize = 14.sp)
+                                Text(
+                                    text = "ערים",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -693,7 +1060,7 @@ fun TransitMapScreen(
             }
 
             // באנר מצב בחירת יעד כשמוצא כבר נבחר על המפה
-            if (!isSearchOpen && pendingOrigin != null) {
+            if (!isSuggestionsOpen && pendingOrigin != null) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
@@ -748,7 +1115,7 @@ fun TransitMapScreen(
                         }
                     }
                 }
-            } else if (!isSearchOpen && !topBannerMessage.isNullOrBlank()) {
+            } else if (!isSuggestionsOpen && !topBannerMessage.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
@@ -765,8 +1132,8 @@ fun TransitMapScreen(
                 }
             }
 
-            // חלונית תוצאות חיפוש נפתחת
-            AnimatedVisibility(visible = isSearchOpen) {
+            // הצעות חיפוש בזמן אמת (נפתחות מתחת לשדה החיפוש רק לאחר התחלת הקלדה)
+            AnimatedVisibility(visible = showSearchBar && isSuggestionsOpen && searchQuery.isNotBlank()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -781,24 +1148,6 @@ fun TransitMapScreen(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = {
-                                Text(stringResource(R.string.ui_3c7cce))
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Text("✕")
-                                    }
-                                }
-                            }
-                        )
-
                         if (isSearching) {
                             Row(
                                 modifier = Modifier
@@ -807,46 +1156,6 @@ fun TransitMapScreen(
                                 horizontalArrangement = Arrangement.Center
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                            }
-                        } else if (searchQuery.isBlank()) {
-                            Text(
-                                text = stringResource(R.string.ui_9b64ef, QUICK_CITIES.size),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 280.dp)
-                            ) {
-                                items(QUICK_CITIES) { city ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                isSearchOpen = false
-                                                animateCameraTo(city.lat, city.lon, 13.5)
-                                            }
-                                            .padding(vertical = 10.dp, horizontal = 6.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "🏙️ ${city.name}",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.ui_f25f78),
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                    )
-                                }
                             }
                         } else if (addressResults.isEmpty() && stopResults.isEmpty()) {
                             Text(
@@ -888,7 +1197,9 @@ fun TransitMapScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    isSearchOpen = false
+                                                    isSuggestionsOpen = false
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
                                                     selectedStop = null
                                                     showStopActions = false
                                                     animateCameraTo(addr.latitude, addr.longitude, zoom)
@@ -946,7 +1257,9 @@ fun TransitMapScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    isSearchOpen = false
+                                                    isSuggestionsOpen = false
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
                                                     val lat = stop.latitude
                                                     val lon = stop.longitude
                                                     if (lat != null && lon != null) {
@@ -991,7 +1304,7 @@ fun TransitMapScreen(
                 }
             }
 
-            if (!hasTransitDb && !isSearchOpen) {
+            if (!hasTransitDb && !isSuggestionsOpen) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
@@ -1007,55 +1320,7 @@ fun TransitMapScreen(
             }
         }
 
-        // פקדי זום ומיקום צפים בצד המסך (ללא חפיפה לכפתורים העליונים או לכרטיס התחתון)
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            TransitMapControls(map = activeMap)
-
-            FilledTonalIconButton(
-                onClick = {
-                    if (!locationControl.hasLocationProvider()) {
-                        Toast.makeText(
-                            context,
-                            "לא זמינים במכשיר שירותי מיקום. אפשר להמשיך להשתמש באפליקציה כרגיל.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    } else {
-                        val fineGranted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.ACCESS_FINE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED
-
-                        val coarseGranted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED
-
-                        if (fineGranted || coarseGranted) {
-                            moveToLocation()
-                        } else {
-                            locationPermissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
-                            )
-                        }
-                    }
-                },
-                modifier = Modifier.size(48.dp),
-                shape = CircleShape
-            ) {
-                Text("📍", fontSize = 20.sp)
-            }
-        }
-
-        // כרטיסיות תחתונות: לחיצה על תחנה -> פותח פרטים -> לחיצה נוספת -> אפשרויות פעולה
+        // כרטיסיית תחנה תחתונה: תצוגה ראשונית קומפקטית (רשת מספרים) -> הרחבה ב"לפעולות נוספות"
         selectedStop?.let { stop ->
             val transitStop = TransitRepository.TransitStop(
                 stopId = stop.id,
@@ -1064,6 +1329,7 @@ fun TransitMapScreen(
                 longitude = stop.longitude,
                 stopCode = stop.stopCode
             )
+            val isExpanded = showStopActions || pendingOrigin != null
 
             Card(
                 modifier = Modifier
@@ -1077,7 +1343,7 @@ fun TransitMapScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { showStopActions = !showStopActions }
-                        .padding(16.dp)
+                        .padding(if (isExpanded) 16.dp else 12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1087,12 +1353,12 @@ fun TransitMapScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stop.name,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = if (isExpanded) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = stringResource(R.string.ui_5d32ff, stop.stopCode),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = if (isExpanded) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium
                             )
@@ -1112,98 +1378,159 @@ fun TransitMapScreen(
                         }
                     }
 
-                    Text(
-                        text = stringResource(R.string.ui_c7815a),
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                    )
+                    if (!isExpanded) {
+                        Spacer(modifier = Modifier.height(6.dp))
 
-                    when {
-                        isLoadingLines -> {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                        when {
+                            isLoadingLines -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = stringResource(R.string.ui_b1ae2a),
+                                        modifier = Modifier.padding(start = 8.dp),
+                                        fontSize = 12.5.sp
+                                    )
+                                }
+                            }
+
+                            linesError != null -> {
                                 Text(
-                                    text = stringResource(R.string.ui_b1ae2a),
-                                    modifier = Modifier.padding(start = 10.dp),
-                                    fontSize = 13.sp
+                                    text = linesError ?: "",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 12.5.sp
                                 )
                             }
-                        }
 
-                        linesError != null -> {
-                            Text(
-                                text = linesError ?: "",
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 13.sp
-                            )
-                        }
+                            compactUniqueLineNumbers.isEmpty() -> {
+                                Text(
+                                    text = stringResource(R.string.ui_0792d7),
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
 
-                        selectedLines.isEmpty() -> {
-                            Text(
-                                text = stringResource(R.string.ui_0792d7),
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        else -> {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 120.dp)
-                            ) {
-                                items(
-                                    items = selectedLines,
-                                    key = { it.routeId }
-                                ) { line ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { showStopActions = true }
-                                            .padding(vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                            else -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 104.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.ui_e041ba, line.lineNumber),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
-
-                                        if (line.lineName.isNotBlank()) {
-                                            Text(
-                                                text = line.lineName,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        compactUniqueLineNumbers.forEach { lineNum ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.ui_e041ba, lineNum),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
 
-                    if (!showStopActions && pendingOrigin == null) {
                         Text(
-                            text = stringResource(R.string.ui_334efa),
-                            fontSize = 12.sp,
+                            text = "לפעולות נוספות",
+                            fontSize = 12.5.sp,
                             color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Bold
                         )
-                    }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.ui_c7815a),
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                        )
 
-                    AnimatedVisibility(visible = showStopActions || pendingOrigin != null) {
+                        when {
+                            isLoadingLines -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                                    Text(
+                                        text = stringResource(R.string.ui_b1ae2a),
+                                        modifier = Modifier.padding(start = 10.dp),
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+
+                            linesError != null -> {
+                                Text(
+                                    text = linesError ?: "",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 13.sp
+                                )
+                            }
+
+                            selectedLines.isEmpty() -> {
+                                Text(
+                                    text = stringResource(R.string.ui_0792d7),
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            else -> {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 120.dp)
+                                ) {
+                                    items(
+                                        items = selectedLines,
+                                        key = { it.routeId }
+                                    ) { line ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { showStopActions = true }
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.ui_e041ba, line.lineNumber),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+
+                                            if (line.lineName.isNotBlank()) {
+                                                Text(
+                                                    text = line.lineName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
