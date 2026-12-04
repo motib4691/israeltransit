@@ -1,3 +1,4 @@
+
 package il.co.israeltransit.offline
 
 import android.Manifest
@@ -173,6 +174,7 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                     if (iw.toLon != null) put("toLon", iw.toLon)
                     put("dist", iw.distanceMeters)
                     put("mins", iw.walkMinutes)
+                    put("toStopCode", iw.toStopCode)
                 })
             }
             j.finalWalk?.let { fw ->
@@ -187,6 +189,8 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                     if (fw.toLon != null) put("toLon", fw.toLon)
                     put("dist", fw.distanceMeters)
                     put("mins", fw.walkMinutes)
+                    put("fromStopCode", fw.fromStopCode)
+                    put("toStopCode", fw.toStopCode)
                 })
             }
             val legsArr = JSONArray()
@@ -210,6 +214,8 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                     put("arr", leg.arrivalAt.toString())
                     put("isRail", leg.isRail)
                     put("isHeavyRail", leg.isHeavyRail)
+                    put("fromStopCode", leg.fromStopCode)
+                    put("toStopCode", leg.toStopCode)
                 })
             }
             put("legs", legsArr)
@@ -226,6 +232,8 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                     if (tw.toLon != null) put("toLon", tw.toLon)
                     put("dist", tw.distanceMeters)
                     put("mins", tw.walkMinutes)
+                    put("fromStopCode", tw.fromStopCode)
+                    put("toStopCode", tw.toStopCode)
                 })
             }
             put("tw", twObj)
@@ -245,7 +253,8 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                     toLat = if (w.has("toLat") && !w.isNull("toLat")) w.getDouble("toLat") else null,
                     toLon = if (w.has("toLon") && !w.isNull("toLon")) w.getDouble("toLon") else null,
                     distanceMeters = w.getDouble("dist"),
-                    walkMinutes = w.getLong("mins")
+                    walkMinutes = w.getLong("mins"),
+                    toStopCode = w.optString("toStopCode", "")
                 )
             }
             val fw = obj.optJSONObject("fw")?.let { w ->
@@ -259,7 +268,9 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                     toLat = if (w.has("toLat") && !w.isNull("toLat")) w.getDouble("toLat") else null,
                     toLon = if (w.has("toLon") && !w.isNull("toLon")) w.getDouble("toLon") else null,
                     distanceMeters = w.getDouble("dist"),
-                    walkMinutes = w.getLong("mins")
+                    walkMinutes = w.getLong("mins"),
+                    fromStopCode = w.optString("fromStopCode", ""),
+                    toStopCode = w.optString("toStopCode", "")
                 )
             }
             val legsArr = obj.getJSONArray("legs")
@@ -285,7 +296,9 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                             departureAt = LocalDateTime.parse(l.getString("dep")),
                             arrivalAt = LocalDateTime.parse(l.getString("arr")),
                             isRail = l.optBoolean("isRail", false),
-                            isHeavyRail = l.optBoolean("isHeavyRail", false)
+                            isHeavyRail = l.optBoolean("isHeavyRail", false),
+                            fromStopCode = l.optString("fromStopCode", ""),
+                            toStopCode = l.optString("toStopCode", "")
                         )
                     )
                 }
@@ -307,7 +320,9 @@ private val NullableJourneySaver = Saver<TransitRouteEngine.Journey?, String>(
                         toLat = if (w.has("toLat") && !w.isNull("toLat")) w.getDouble("toLat") else null,
                         toLon = if (w.has("toLon") && !w.isNull("toLon")) w.getDouble("toLon") else null,
                         distanceMeters = w.getDouble("dist"),
-                        walkMinutes = w.getLong("mins")
+                        walkMinutes = w.getLong("mins"),
+                        fromStopCode = w.optString("fromStopCode", ""),
+                        toStopCode = w.optString("toStopCode", "")
                     )
                 }
             }
@@ -651,6 +666,30 @@ private fun formatCountdownLabel(
     }
 }
 
+private fun formatJourneyCollapsedSummary(
+    journey: TransitRouteEngine.Journey,
+    totalWalkMins: Long
+): String {
+    if (journey.legs.isEmpty()) {
+        val meters = journey.initialWalk?.distanceMeters?.roundToInt() ?: 0
+        return if (meters > 0) "הליכה בלבד · כ-$meters מ'" else "הליכה בלבד"
+    }
+    if (journey.legs.size == 1 && totalWalkMins == 0L) {
+        return "ישיר"
+    }
+    val busCountLabel = if (journey.legs.size == 1) {
+        "אוטובוס אחד"
+    } else {
+        "${journey.legs.size} אוטובוסים"
+    }
+    return if (totalWalkMins > 0L) {
+        val walkText = if (totalWalkMins == 1L) "דקה אחת" else "$totalWalkMins דקות"
+        "$busCountLabel, הליכה $walkText"
+    } else {
+        busCountLabel
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoutePlannerScreen(
@@ -693,6 +732,8 @@ fun RoutePlannerScreen(
             coroutineScope {
                 launch { repository.warmUpStopIndex() }
                 launch { addressRepository.warmUpIndex() }
+                launch { routeEngine.warmUpNetwork() }
+                launch { walkingRouter.warmUp() }
             }
         }
     }
@@ -741,6 +782,7 @@ fun RoutePlannerScreen(
     var detectingLocation by remember { mutableStateOf(false) }
 
     var routeResult by remember { mutableStateOf<TransitRouteEngine.SearchResult?>(null) }
+    var expandedResultsCount by rememberSaveable { mutableStateOf(false) }
     var timeMode by rememberSaveable(stateSaver = RouteTimeModeSaver) {
         mutableStateOf(RouteTimeMode.NOW)
     }
@@ -773,12 +815,18 @@ fun RoutePlannerScreen(
     fun searchRoute(
         overrideMode: RouteTimeMode = timeMode,
         overrideTime: LocalDateTime = departureTime,
-        silent: Boolean = false
+        silent: Boolean = false,
+        overrideMaxResults: Int? = null,
+        resetExpanded: Boolean = !silent
     ) {
         val origin = selectedOrigin ?: return
         val destination = selectedDestination ?: return
 
         if (origin.stopId == destination.stopId) return
+
+        if (resetExpanded) {
+            expandedResultsCount = false
+        }
 
         val queryTime = if (overrideMode == RouteTimeMode.NOW) {
             TransitRouteEngine.nowIsrael().also { departureTime = it }
@@ -786,6 +834,11 @@ fun RoutePlannerScreen(
             overrideTime
         }
         val isCityToCity = origin.stopId.startsWith("city:") && destination.stopId.startsWith("city:")
+        val targetMaxResults = overrideMaxResults ?: when {
+            isCityToCity -> 10
+            expandedResultsCount -> 10
+            else -> 5
+        }
 
         activeSearchJob?.cancel()
         if (!silent) {
@@ -807,7 +860,7 @@ fun RoutePlannerScreen(
                     maxTransfers = settings.maxTransfers,
                     minimumTransferMinutes = settings.minTransferMinutes.toLong(),
                     allowWalkingTransfers = settings.allowWalkingTransfers,
-                    maxResults = if (isCityToCity) 10 else 5,
+                    maxResults = targetMaxResults,
                     transitModePreference = settings.transitModePreference,
                     isArriveBy = (overrideMode == RouteTimeMode.ARRIVE_BY),
                     maxTransferWaitMinutes = maxWait,
@@ -857,6 +910,7 @@ fun RoutePlannerScreen(
                 destinationAddressResults = emptyList()
             }
             routeResult = null
+            expandedResultsCount = false
             lastSearchedPairKey = null
             onClearInitialStops()
         }
@@ -874,7 +928,7 @@ fun RoutePlannerScreen(
         }
     }
 
-    // רענון כשחוזרים מפירוט מסלול (לא בהרכבה הראשונית כדי למנוע כפילות חיפושים)
+    // רענון כשחוזרים מפירוט מסלול במצב "עכשיו" בלבד
     LaunchedEffect(detailedJourney) {
         if (detailedJourney != null) {
             wasViewingDetails = true
@@ -882,9 +936,7 @@ fun RoutePlannerScreen(
         }
         if (wasViewingDetails) {
             wasViewingDetails = false
-            if (selectedOrigin != null && selectedDestination != null &&
-                (timeMode == RouteTimeMode.NOW || timeMode == RouteTimeMode.ARRIVE_BY)
-            ) {
+            if (selectedOrigin != null && selectedDestination != null && timeMode == RouteTimeMode.NOW) {
                 val now = TransitRouteEngine.nowIsrael()
                 currentNow = now
                 val nowMinute = now.withSecond(0).withNano(0)
@@ -895,7 +947,7 @@ fun RoutePlannerScreen(
                 } == true
                 val stale = lastAt == null || Duration.between(lastAt, now).seconds >= 30
                 if (anyExpired || stale) {
-                    searchRoute(silent = existing != null)
+                    searchRoute(silent = existing != null, resetExpanded = false)
                 }
             }
         }
@@ -910,7 +962,7 @@ fun RoutePlannerScreen(
                 if (detailedJourney == null && pickingOnMapForField == null &&
                     !calculating && routeResult != null &&
                     selectedOrigin != null && selectedDestination != null &&
-                    (timeMode == RouteTimeMode.NOW || timeMode == RouteTimeMode.ARRIVE_BY)
+                    timeMode == RouteTimeMode.NOW
                 ) {
                     val nowMinute = now.withSecond(0).withNano(0)
                     val lastAt = lastSearchExecutedAt
@@ -918,7 +970,7 @@ fun RoutePlannerScreen(
                         it.departureAt.withSecond(0).withNano(0).isBefore(nowMinute)
                     } == true
                     if (anyExpired || (lastAt != null && Duration.between(lastAt, now).seconds >= 30)) {
-                        searchRoute(silent = true)
+                        searchRoute(silent = true, resetExpanded = false)
                     }
                 }
             }
@@ -927,7 +979,7 @@ fun RoutePlannerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // טיימר רענון רק לאחר שהסתיים חיפוש ראשון ויש תוצאות
+    // טיימר רענון אוטומטי במצב "עכשיו" בלבד
     LaunchedEffect(
         timeMode,
         detailedJourney,
@@ -937,7 +989,7 @@ fun RoutePlannerScreen(
         calculating,
         routeResult != null
     ) {
-        if ((timeMode != RouteTimeMode.NOW && timeMode != RouteTimeMode.ARRIVE_BY) ||
+        if (timeMode != RouteTimeMode.NOW ||
             detailedJourney != null || pickingOnMapForField != null ||
             selectedOrigin == null || selectedDestination == null ||
             calculating || routeResult == null
@@ -948,23 +1000,20 @@ fun RoutePlannerScreen(
             delay(15_000L)
             val now = TransitRouteEngine.nowIsrael()
             currentNow = now
-            if (timeMode == RouteTimeMode.NOW) {
-                departureTime = now
-            }
+            departureTime = now
             val res = routeResult ?: continue
             val nowMinute = now.withSecond(0).withNano(0)
             val anyExpired = res.journeys.any {
                 it.departureAt.withSecond(0).withNano(0).isBefore(nowMinute)
             }
-            val remaining = if (timeMode == RouteTimeMode.NOW) {
-                res.journeys.filter { !it.departureAt.withSecond(0).withNano(0).isBefore(nowMinute) }
-            } else {
-                res.journeys
+            val remaining = res.journeys.filter {
+                !it.departureAt.withSecond(0).withNano(0).isBefore(nowMinute)
             }
             val lastAt = lastSearchExecutedAt
             val passedMinute = lastAt == null || Duration.between(lastAt, now).seconds >= 55
-            if (anyExpired || (passedMinute && remaining.size < 3)) {
-                searchRoute(silent = remaining.isNotEmpty())
+            val minKeep = if (expandedResultsCount) 5 else 3
+            if (anyExpired || (passedMinute && remaining.size < minKeep)) {
+                searchRoute(silent = remaining.isNotEmpty(), resetExpanded = false)
             }
         }
     }
@@ -989,6 +1038,7 @@ fun RoutePlannerScreen(
                     originAddressResults = emptyList()
                     activeField = "destination"
                     routeResult = null
+                    expandedResultsCount = false
                     lastSearchedPairKey = null
                     Toast.makeText(
                         context,
@@ -1016,6 +1066,7 @@ fun RoutePlannerScreen(
                     originAddressResults = emptyList()
                     activeField = "destination"
                     routeResult = null
+                    expandedResultsCount = false
                     lastSearchedPairKey = null
                     destFocusRequester.requestFocus()
                     scrollToDestinationField()
@@ -1148,6 +1199,7 @@ fun RoutePlannerScreen(
                         pickingOnMapForField = null
                         activeField = "destination"
                         routeResult = null
+                        expandedResultsCount = false
                         lastSearchedPairKey = null
                     }
                 } else null,
@@ -1161,6 +1213,7 @@ fun RoutePlannerScreen(
                         destinationAddressResults = emptyList()
                         pickingOnMapForField = null
                         routeResult = null
+                        expandedResultsCount = false
                         lastSearchedPairKey = null
                     }
                 } else null,
@@ -1396,6 +1449,7 @@ fun RoutePlannerScreen(
                             selectedOriginLabel = ""
                             activeField = "origin"
                             routeResult = null
+                            expandedResultsCount = false
                             lastSearchedPairKey = null
                         },
                         modifier = Modifier
@@ -1419,6 +1473,7 @@ fun RoutePlannerScreen(
                                     selectedOrigin = null
                                     selectedOriginLabel = ""
                                     routeResult = null
+                                    expandedResultsCount = false
                                     lastSearchedPairKey = null
                                 }) { Text("✕") }
                             }
@@ -1454,6 +1509,7 @@ fun RoutePlannerScreen(
                             originQuery = formatted
                             originStopResults = emptyList()
                             originAddressResults = emptyList()
+                            expandedResultsCount = false
                             activeField = "destination"
                             destFocusRequester.requestFocus()
                             scrollToDestinationField()
@@ -1465,6 +1521,7 @@ fun RoutePlannerScreen(
                             originQuery = formatted
                             originStopResults = emptyList()
                             originAddressResults = emptyList()
+                            expandedResultsCount = false
                             activeField = "destination"
                             destFocusRequester.requestFocus()
                             scrollToDestinationField()
@@ -1504,6 +1561,7 @@ fun RoutePlannerScreen(
                             destinationStopResults = emptyList()
                             destinationAddressResults = emptyList()
                             routeResult = null
+                            expandedResultsCount = false
                             lastSearchedPairKey = null
                         },
                         shape = RoundedCornerShape(20.dp),
@@ -1554,6 +1612,7 @@ fun RoutePlannerScreen(
                             selectedDestinationLabel = ""
                             activeField = "destination"
                             routeResult = null
+                            expandedResultsCount = false
                             lastSearchedPairKey = null
                         },
                         modifier = Modifier
@@ -1582,6 +1641,7 @@ fun RoutePlannerScreen(
                                     selectedDestination = null
                                     selectedDestinationLabel = ""
                                     routeResult = null
+                                    expandedResultsCount = false
                                     lastSearchedPairKey = null
                                 }) { Text("✕") }
                             }
@@ -1591,9 +1651,25 @@ fun RoutePlannerScreen(
                             keyboardController?.hide()
                             var destinationJustAssigned = false
                             if (selectedDestination == null) {
+                                val trimmedQ = destinationQuery.trim()
                                 val firstStop = destinationStopResults.firstOrNull()
                                 val firstAddr = destinationAddressResults.firstOrNull()
-                                if (firstStop != null) {
+                                val isNumericStopQuery = trimmedQ.isNotEmpty() && trimmedQ.all { it.isDigit() }
+                                val preferAddr = firstAddr != null && !isNumericStopQuery && (
+                                    trimmedQ.contains(",") ||
+                                        firstAddr.kind == AddressSearchRepository.ResultKind.ADDRESS ||
+                                        firstAddr.kind == AddressSearchRepository.ResultKind.CITY ||
+                                        firstStop == null
+                                    )
+
+                                if (preferAddr && firstAddr != null) {
+                                    val (synthetic, icon) = addressToSyntheticStop(firstAddr)
+                                    val formatted = formatStopFieldDisplay(synthetic, icon)
+                                    selectedDestination = synthetic
+                                    selectedDestinationLabel = formatted
+                                    destinationQuery = formatted
+                                    destinationJustAssigned = true
+                                } else if (firstStop != null) {
                                     val autoStop = dualGroupToAutoStop(firstStop)
                                     val formatted = formatStopFieldDisplay(autoStop)
                                     selectedDestination = autoStop
@@ -1640,6 +1716,7 @@ fun RoutePlannerScreen(
                             destinationQuery = formatted
                             destinationStopResults = emptyList()
                             destinationAddressResults = emptyList()
+                            expandedResultsCount = false
                             keyboardController?.hide()
                         },
                         onSelectStop = { chosenStop ->
@@ -1649,6 +1726,7 @@ fun RoutePlannerScreen(
                             destinationQuery = formatted
                             destinationStopResults = emptyList()
                             destinationAddressResults = emptyList()
+                            expandedResultsCount = false
                             keyboardController?.hide()
                         }
                     )
@@ -1691,6 +1769,7 @@ fun RoutePlannerScreen(
                                     transportKind = resolvedKind
                                 )
                                 val formatted = formatStopFieldDisplay(s)
+                                expandedResultsCount = false
                                 if (activeField == "origin") {
                                     selectedOrigin = s
                                     selectedOriginLabel = formatted
@@ -1730,6 +1809,7 @@ fun RoutePlannerScreen(
             value = departureTime,
             onModeChange = { newMode ->
                 timeMode = newMode
+                expandedResultsCount = false
                 if (selectedOrigin != null && selectedDestination != null && selectedOrigin?.stopId != selectedDestination?.stopId) {
                     searchRoute(overrideMode = newMode, overrideTime = departureTime)
                 } else {
@@ -1738,6 +1818,7 @@ fun RoutePlannerScreen(
             },
             onValueChange = { newValue ->
                 departureTime = newValue
+                expandedResultsCount = false
                 if (selectedOrigin != null && selectedDestination != null && selectedOrigin?.stopId != selectedDestination?.stopId) {
                     searchRoute(overrideMode = timeMode, overrideTime = newValue)
                 } else {
@@ -1749,6 +1830,7 @@ fun RoutePlannerScreen(
                 timeMode = RouteTimeMode.NOW
                 departureTime = now
                 currentNow = now
+                expandedResultsCount = false
                 if (selectedOrigin != null && selectedDestination != null && selectedOrigin?.stopId != selectedDestination?.stopId) {
                     searchRoute(overrideMode = RouteTimeMode.NOW, overrideTime = now)
                 } else {
@@ -1813,7 +1895,6 @@ fun RoutePlannerScreen(
 
                 displayedJourneys.forEachIndexed { idx, journey ->
                     val isExpanded = expandedJourneyIndex == idx
-                    val isWalkOnly = journey.legs.isEmpty()
                     val countdownText = formatCountdownLabel(
                         now = currentNow,
                         departureAt = journey.departureAt,
@@ -1824,17 +1905,10 @@ fun RoutePlannerScreen(
                         (journey.finalWalk?.walkMinutes ?: 0L) +
                         journey.transferWalks.values.sumOf { it.walkMinutes }
 
-                    val collapsedSummaryText = if (isWalkOnly) {
-                        val meters = journey.initialWalk?.distanceMeters?.roundToInt() ?: 0
-                        if (meters > 0) "הליכה בלבד · כ-$meters מ'" else "הליכה בלבד"
-                    } else {
-                        val trLabel = when (journey.transfers) {
-                            0 -> "ישיר"
-                            1 -> "החלפה אחת"
-                            else -> "${journey.transfers} החלפות"
-                        }
-                        if (totalWalkMins > 0L) "$trLabel · הליכה $totalWalkMins דק'" else trLabel
-                    }
+                    val collapsedSummaryText = formatJourneyCollapsedSummary(
+                        journey = journey,
+                        totalWalkMins = totalWalkMins
+                    )
 
                     var nextDeparturesReal by remember(journey) { mutableStateOf<List<String>>(emptyList()) }
                     val firstLeg = journey.legs.firstOrNull()
@@ -1970,6 +2044,7 @@ fun RoutePlannerScreen(
                             )
 
                             AnimatedVisibility(visible = isExpanded) {
+                                val isWalkOnly = journey.legs.isEmpty()
                                 Column(
                                     modifier = Modifier.padding(top = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -2011,9 +2086,11 @@ fun RoutePlannerScreen(
 
                                         if (legIdx < journey.legs.lastIndex) {
                                             val nextLeg = journey.legs[legIdx + 1]
-                                            val waitMins = Duration.between(leg.arrivalAt, nextLeg.departureAt).toMinutes().coerceAtLeast(0)
+                                            val totalGapMins = Duration.between(leg.arrivalAt, nextLeg.departureAt).toMinutes().coerceAtLeast(0)
                                             val tw = journey.transferWalks[legIdx]
                                             if (tw != null || leg.toStopId != nextLeg.fromStopId) {
+                                                val walkMins = tw?.walkMinutes ?: 1L
+                                                val waitAfterWalkMins = (totalGapMins - walkMins).coerceAtLeast(0)
                                                 val distText = tw?.let { "כ-${it.walkMinutes} דק' (${it.distanceMeters.roundToInt()} מ')" } ?: "קצרה"
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -2022,7 +2099,7 @@ fun RoutePlannerScreen(
                                                     WalkingPersonIcon(size = 18.dp, tint = MaterialTheme.colorScheme.secondary)
                                                     Text(
                                                         text = OperatorTheme.buildFromToAnnotatedText(
-                                                            "הליכה $distText להחלפה מ-${leg.toStopName} ל-${nextLeg.fromStopName} (המתנה $waitMins דק')"
+                                                            "הליכה $distText להחלפה מ-${leg.toStopName} ל-${nextLeg.fromStopName} (המתנה $waitAfterWalkMins דק')"
                                                         ),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.secondary
@@ -2030,7 +2107,7 @@ fun RoutePlannerScreen(
                                                 }
                                             } else {
                                                 Text(
-                                                    text = "• החלפה באותה תחנה (המתנה $waitMins דק')",
+                                                    text = "• החלפה באותה תחנה (המתנה $totalGapMins דק')",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -2077,6 +2154,24 @@ fun RoutePlannerScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                val isCityToCity = selectedOrigin?.stopId?.startsWith("city:") == true &&
+                    selectedDestination?.stopId?.startsWith("city:") == true
+                if (!isCityToCity && !expandedResultsCount && !calculating && displayedJourneys.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            expandedResultsCount = true
+                            searchRoute(overrideMaxResults = 10, resetExpanded = false)
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "הצג מסלולים נוספים",
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
