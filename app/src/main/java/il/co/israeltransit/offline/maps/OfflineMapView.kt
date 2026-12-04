@@ -1,4 +1,3 @@
-
 package il.co.israeltransit.offline.maps
 
 import android.content.Context
@@ -151,7 +150,9 @@ fun OfflineMapView(
                                 .build()
 
                         map.uiSettings.apply {
-                            isCompassEnabled = true
+                            isCompassEnabled = false
+                            isAttributionEnabled = false
+                            isLogoEnabled = true
                             isRotateGesturesEnabled = true
                             isTiltGesturesEnabled = false
                             isZoomGesturesEnabled = true
