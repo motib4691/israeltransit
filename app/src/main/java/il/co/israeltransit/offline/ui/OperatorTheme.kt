@@ -1,3 +1,4 @@
+// app/src/main/java/il/co/israeltransit/offline/ui/OperatorTheme.kt
 package il.co.israeltransit.offline.ui
 
 import androidx.compose.foundation.Canvas
@@ -42,8 +43,8 @@ object OperatorTheme {
     const val ICON_ROUTE_FROM = "📍"
     const val ICON_ROUTE_TO = "🏁"
 
-    val COLOR_FROM_PREFIX = Color(0xFF1565C0)
-    val COLOR_TO_PREFIX = Color(0xFF2E7D32)
+    val COLOR_FROM_PREFIX = Color(0xFF2E7D32)
+    val COLOR_TO_PREFIX = Color(0xFFC62828)
 
     /**
      * רשימת כל מפעילי התחבורה הציבורית בישראל לבחירה מהירה בסינון
@@ -139,7 +140,7 @@ object OperatorTheme {
     }
 
     /**
-     * צובע את התווים 'מ-' בכחול ואת 'ל-' בירוק בתחנות העלייה והירידה, ללא שינוי יתר הטקסט.
+     * צובע את התווים 'מ-' בירוק ואת 'ל-' באדום בתחנות העלייה והירידה, ללא שינוי יתר הטקסט.
      */
     fun buildFromToAnnotatedText(text: String): AnnotatedString {
         return buildAnnotatedString {
@@ -271,14 +272,21 @@ fun TransitLineBadge(
                     contentScale = ContentScale.Fit
                 )
             } else {
-                Text(text = icon, fontSize = 12.sp)
+                Text(
+                    text = icon,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = lineNumber,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
-                color = color
+                color = color,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
