@@ -52,7 +52,9 @@ class TransitRepository(
         val alternativeLabel: String = "",
         val forwardRouteIds: List<String> = listOf(forwardLine.routeId),
         val backwardRouteIds: List<String> = backwardLine?.let { listOf(it.routeId) } ?: emptyList(),
-        val isCircular: Boolean = false
+        val isCircular: Boolean = false,
+        val extraVariantsCount: Int = 0,
+        val hasTimeVariants: Boolean = false
     )
 
     data class TransitStop(
@@ -115,14 +117,16 @@ class TransitRepository(
         val oppositeRouteIds: List<String>,
         val differenceSummary: String,
         val activeWindow: String = "",
-        val isPrimary: Boolean = true
+        val isPrimary: Boolean = true,
+        val shortDescriptor: String = ""
     )
 
     data class LineDetailsContext(
         val alternatives: List<LineAlternativeOption>,
         val activeAlternativeIndex: Int,
         val subVariants: List<SubVariantInfo>,
-        val oppositeRouteIds: List<String>
+        val oppositeRouteIds: List<String>,
+        val isCircular: Boolean = false
     )
 
     private data class ParsedRouteName(
@@ -861,19 +865,67 @@ class TransitRepository(
     }
 
     /**
-     * נרמול שם תחנת קצה לצורך התאמת כיוונים וחלופות בתחנות מרכזיות (רציפים / הורדה / קומה / ת.מרכזית)
+     * נרמול שם תחנת קצה לצורך התאמת כיוונים וחלופות בתחנות מרכזיות (רציפים / הורדה / קומה / מרכזית)
      */
     private fun normalizeTerminalName(stationName: String): String {
-        val cleaned = stationName
+        var cleaned = stationName
             .replace("[\"'״׳]".toRegex(), "")
-            .replace(Regex("תחנה\\s+מרכזית|ת\\.\\s*מרכזית|ת\\s+מרכזית"), "תחנהמרכזית")
-            .replace(Regex("/\\s*(?:הורדה|איסוף|רציפים|רציף|בינעירוני|עירוני|קומה\\s*\\d*|כניסה|יציאה)\\b"), " ")
-            .replace(Regex("\\b(?:הורדה|איסוף|רציפים|רציף|בינעירוני|עירוני|קומה\\s*\\d*)\\b"), " ")
+            .replace(Regex("תחנה\\s+מרכזית|ת\\.\\s*מרכזית|ת\\s+מרכזית"), "מרכזית")
+
+        val suffixRegex = Regex("(?:^|[\\s/\\-–])(?:הורדה|איסוף|רציפים|רציף|בינעירוני|עירוני|כניסה|יציאה|קומה\\s*\\d*)(?=$|[\\s/\\-–])")
+        var prev: String
+        do {
+            prev = cleaned
+            cleaned = cleaned.replace(suffixRegex, " ")
+        } while (cleaned != prev)
+
+        val compact = cleaned
             .replace(Regex("[.\\-–/\\s]+"), "")
             .trim()
             .lowercase()
 
-        return if (cleaned.isNotEmpty()) cleaned else OperatorTheme.normalizeHebrew(stationName)
+        return if (compact.isNotEmpty()) compact else OperatorTheme.normalizeHebrew(stationName)
+    }
+
+    fun isCircularLine(line: TransitLine): Boolean {
+        val normOrig = normalizeTerminalName(line.originName)
+        val normDest = normalizeTerminalName(line.destinationName)
+        if (normOrig.isBlank() || normDest.isBlank()) return false
+        if (normOrig != normDest) return false
+        val origCity = line.originCity
+        val destCity = line.destinationCity
+        return origCity.isBlank() || destCity.isBlank() || citiesMatch(origCity, destCity)
+    }
+
+    private fun parseActiveWindowMinutes(window: String): Int? {
+        val match = Regex("(\\d{1,2}):(\\d{2})\\s*[\\-–]\\s*(\\d{1,2}):(\\d{2})").find(window) ?: return null
+        val h1 = match.groupValues[1].toIntOrNull() ?: return null
+        val m1 = match.groupValues[2].toIntOrNull() ?: return null
+        val h2 = match.groupValues[3].toIntOrNull() ?: return null
+        val m2 = match.groupValues[4].toIntOrNull() ?: return null
+        val start = h1 * 60 + m1
+        var end = h2 * 60 + m2
+        if (end < start) end += 24 * 60
+        return end - start
+    }
+
+    private fun isMinorTimeVariant(line: TransitLine): Boolean {
+        val w = line.activeWindow.trim()
+        if (w.isEmpty()) return false
+        if (!line.isPrimaryAlt) return true
+        if (w.startsWith("בשעה") || w.contains("שישי") || w.contains("שבת") || w.contains("מוצ")) {
+            return true
+        }
+        val spanMins = parseActiveWindowMinutes(w)
+        if (spanMins != null && spanMins <= 240) {
+            return true
+        }
+        return false
+    }
+
+    private fun isMinorTimeBundle(bundle: PairedRouteBundle): Boolean {
+        return isMinorTimeVariant(bundle.forward.primaryLine) &&
+            (bundle.backward == null || isMinorTimeVariant(bundle.backward.primaryLine))
     }
 
     private fun routeSelectColumns(hasV7: Boolean): String {
@@ -1040,24 +1092,25 @@ class TransitRepository(
 
     private fun alternativeSortKey(line: TransitLine): Triple<Int, Int, String> {
         val primaryRank = if (line.isPrimaryAlt) 0 else 1
+        val windowRank = if (line.activeWindow.isBlank()) 0 else 1
         val alt = resolvedAlternativeCode(line)
         val isCanonicalSymbol = alt.isEmpty() || alt == "#" || alt == "0" || alt == "1" || alt == "2"
-        return Triple(primaryRank, if (isCanonicalSymbol) 0 else 1, alt)
+        return Triple(primaryRank * 2 + windowRank, if (isCanonicalSymbol) 0 else 1, alt)
     }
 
     private fun buildPairedBundles(linesList: List<TransitLine>): List<PairedRouteBundle> {
         val fallbackCityA = linesList.firstNotNullOfOrNull { it.originCity.ifBlank { null } }.orEmpty()
         val fallbackCityB = linesList.firstNotNullOfOrNull { it.destinationCity.ifBlank { null } }.orEmpty()
 
+        // איחוד מסלולים באותו כיוון שחולקים את אותם מוצא, יעד וערים (ללא פיצול מלאכותי לפי altCode)
         val bundleMap = linkedMapOf<String, MutableList<TransitLine>>()
         for (line in linesList) {
             val dirCode = resolvedDirectionCode(line)
-            val altCode = resolvedAlternativeCode(line)
             val normOrig = normalizeTerminalName(line.originName)
             val normDest = normalizeTerminalName(line.destinationName)
             val normOrigCity = OperatorTheme.normalizeHebrew(line.originCity)
             val normDestCity = OperatorTheme.normalizeHebrew(line.destinationCity)
-            val key = "$dirCode|$altCode|$normOrig|$normDest|$normOrigCity|$normDestCity"
+            val key = "$dirCode|$normOrig|$normDest|$normOrigCity|$normDestCity"
             bundleMap.getOrPut(key) { mutableListOf() }.add(line)
         }
 
@@ -1077,7 +1130,8 @@ class TransitRepository(
             val normOrigCity = OperatorTheme.normalizeHebrew(cOrig)
             val normDestCity = OperatorTheme.normalizeHebrew(cDest)
             val isIntercity = normOrigCity.isNotBlank() && normDestCity.isNotBlank() && !citiesMatch(cOrig, cDest)
-            val isCircular = dirCode == "3" || (normOrig.isNotBlank() && normOrig == normDest && dirCode !in setOf("1", "2"))
+            val isCircular = normOrig.isNotBlank() && normOrig == normDest &&
+                (normOrigCity.isEmpty() || normDestCity.isEmpty() || citiesMatch(cOrig, cDest))
 
             DirectionBundle(
                 dirCode = dirCode,
@@ -1104,77 +1158,129 @@ class TransitRepository(
         val pairs = mutableListOf<PairedRouteBundle>()
 
         fun matchScore(a: DirectionBundle, b: DirectionBundle): Int {
-            // Circular routes (direction 3) are single-loop and not paired as forward/backward
-            if (a.dirCode == "3" || b.dirCode == "3") return 0
+            // מסלול סיבובי אינו מזווג כהלוך/חזור
+            if (a.isCircular || b.isCircular) return 0
 
-            val bothValidDirs = a.dirCode in setOf("1", "2") && b.dirCode in setOf("1", "2") && a.dirCode != b.dirCode
-            val differentDirBonus = if (a.dirCode.isNotEmpty() && b.dirCode.isNotEmpty() && a.dirCode != b.dirCode) 1 else 0
-            val sameAlt = a.altCode.isNotEmpty() && a.altCode == b.altCode
-            val conflictingAlt = a.altCode.isNotEmpty() && b.altCode.isNotEmpty() && a.altCode != b.altCode
-
-            if (bothValidDirs && sameAlt && !a.isCircular && !b.isCircular) {
-                return 450 + if (a.normOrig == b.normDest && a.normDest == b.normOrig) 50 else 0
-            }
-
-            if (conflictingAlt) {
+            val differentDir = a.dirCode.isNotEmpty() && b.dirCode.isNotEmpty() && a.dirCode != b.dirCode
+            val bothPrimaryDirs = a.dirCode in setOf("1", "2") && b.dirCode in setOf("1", "2") && a.dirCode != b.dirCode
+            if (a.dirCode.isNotEmpty() && b.dirCode.isNotEmpty() && a.dirCode == b.dirCode) {
                 return 0
             }
 
+            val aAlts = a.lines.map { resolvedAlternativeCode(it) }.filter { it.isNotEmpty() }.toSet()
+            val bAlts = b.lines.map { resolvedAlternativeCode(it) }.filter { it.isNotEmpty() }.toSet()
+            val sameAltBonus = if (aAlts.any { it in bAlts }) 50 else 0
+            val sameWindowBonus = if (a.primaryLine.activeWindow.isBlank() == b.primaryLine.activeWindow.isBlank()) 100 else 0
+            val dirBonus = if (bothPrimaryDirs) 20 else if (differentDir) 10 else 0
+
+            // התאמה מלאה: מוצא מול יעד בשני הקצוות
             if (a.normOrig.isNotBlank() && a.normDest.isNotBlank() &&
                 a.normOrig == b.normDest && a.normDest == b.normOrig
             ) {
-                if (a.isCircular && b.isCircular && differentDirBonus == 0) return 0
-                return 300 + differentDirBonus * 10
+                return 500 + sameWindowBonus + sameAltBonus + dirBonus
             }
 
+            // התאמה בינעירונית: הערים הפוכות ולפחות מסוף אחד תואם (למשל רציף/תחנה תפעולית שונה)
             if (a.isIntercity && b.isIntercity &&
                 a.normOrigCity == b.normDestCity && a.normDestCity == b.normOrigCity
             ) {
-                val partialTerminalMatch = if (a.normOrig == b.normDest || a.normDest == b.normOrig) 20 else 0
-                return 200 + partialTerminalMatch + differentDirBonus * 10
+                val partialTerminal = if (a.normOrig == b.normDest || a.normDest == b.normOrig) 60 else 0
+                return 300 + partialTerminal + sameWindowBonus + sameAltBonus + dirBonus
             }
 
-            if (!a.isCircular && !b.isCircular &&
-                bothValidDirs &&
+            // התאמה עירונית: כיוונים מנוגדים (1 מול 2) שחולקים לפחות תחנת קצה אחת (מוצא מול יעד)
+            if (!a.isIntercity && !b.isIntercity &&
+                bothPrimaryDirs &&
                 ((a.normDest.isNotBlank() && a.normDest == b.normOrig) ||
                     (a.normOrig.isNotBlank() && a.normOrig == b.normDest))
             ) {
-                return 100 + differentDirBonus * 10
+                return 200 + sameWindowBonus + sameAltBonus + dirBonus
             }
 
             return 0
         }
 
+        // ממיינים זוגות פוטנציאליים לפי הציון הגבוה ביותר כדי שמסלולים תואמים לחלוטין יזווגו תמיד לפני חלקיים
+        data class CandidatePair(val i: Int, val j: Int, val score: Int)
+        val candidatePairs = mutableListOf<CandidatePair>()
         for (i in bundles.indices) {
-            if (used[i]) continue
-            used[i] = true
-            val first = bundles[i]
-
-            var bestIdx = -1
-            var bestScore = 0
-            for (j in bundles.indices) {
-                if (used[j]) continue
-                val score = matchScore(first, bundles[j])
-                if (score > bestScore) {
-                    bestScore = score
-                    bestIdx = j
+            for (j in (i + 1) until bundles.size) {
+                val s = matchScore(bundles[i], bundles[j])
+                if (s > 0) {
+                    candidatePairs.add(CandidatePair(i, j, s))
                 }
             }
+        }
+        candidatePairs.sortByDescending { it.score }
 
-            if (bestIdx != -1) {
-                used[bestIdx] = true
-                val second = bundles[bestIdx]
+        val pairedWith = IntArray(bundles.size) { -1 }
+        for (cand in candidatePairs) {
+            if (!used[cand.i] && !used[cand.j]) {
+                used[cand.i] = true
+                used[cand.j] = true
+                pairedWith[cand.i] = cand.j
+            }
+        }
+
+        for (i in bundles.indices) {
+            val partnerIdx = pairedWith[i]
+            if (partnerIdx >= 0) {
+                val first = bundles[i]
+                val second = bundles[partnerIdx]
                 if (first.dirCode == "2" && second.dirCode == "1") {
                     pairs.add(PairedRouteBundle(forward = second, backward = first))
                 } else {
                     pairs.add(PairedRouteBundle(forward = first, backward = second))
                 }
-            } else {
-                pairs.add(PairedRouteBundle(forward = first, backward = null))
+            } else if (!used[i]) {
+                used[i] = true
+                pairs.add(PairedRouteBundle(forward = bundles[i], backward = null))
             }
         }
 
         return pairs
+    }
+
+    private fun getRouteIdsPassingThroughCity(
+        routeIds: List<String>,
+        cityName: String
+    ): Set<String> {
+        if (routeIds.isEmpty() || cityName.isBlank()) return emptySet()
+        val index = getOrLoadStopIndex() ?: return emptySet()
+        val db = databaseProvider.openReadOnly() ?: return emptySet()
+        val matchingRouteIds = HashSet<String>()
+        try {
+            val cleanIds = routeIds.distinct()
+            for (start in cleanIds.indices step 400) {
+                val chunk = cleanIds.subList(start, minOf(start + 400, cleanIds.size))
+                val placeholders = chunk.joinToString(",") { "?" }
+                db.rawQuery(
+                    """
+                    SELECT DISTINCT r.route_id, s.stop_id
+                    FROM routes r
+                    JOIN route_patterns rp ON rp.route_idx = r.route_idx
+                    JOIN route_pattern_stops rps ON rps.pattern_id = rp.pattern_id
+                    JOIN stops s ON s.stop_idx = rps.stop_idx
+                    WHERE r.route_id IN ($placeholders)
+                    """.trimIndent(),
+                    chunk.toTypedArray()
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val rId = cursor.getString(0) ?: continue
+                        if (rId in matchingRouteIds) continue
+                        val sId = cursor.getString(1) ?: continue
+                        val stopCity = index.byId[sId]?.city.orEmpty()
+                        if (stopCity.isNotEmpty() && citiesMatch(stopCity, cityName)) {
+                            matchingRouteIds.add(rId)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            db.close()
+        }
+        return matchingRouteIds
     }
 
     fun searchGroupedLines(
@@ -1209,7 +1315,7 @@ class TransitRepository(
         val sqlFetchLimit = if (cleanCity.isNotEmpty()) {
             maxOf(limit * 40, 8000)
         } else {
-            (limit * 10).coerceIn(1, 4000)
+            (limit * 15).coerceIn(1, 5000)
         }
 
         val rawLines = queryLines(
@@ -1254,9 +1360,32 @@ class TransitRepository(
             val fallbackCityA = linesList.firstNotNullOfOrNull { it.originCity.ifBlank { null } }.orEmpty()
             val fallbackCityB = linesList.firstNotNullOfOrNull { it.destinationCity.ifBlank { null } }.orEmpty()
 
-            val matchingItems = mutableListOf<GroupedTransitLine>()
+            val cityFilteredBundles = if (cleanCity.isNotEmpty()) {
+                val normCity = OperatorTheme.normalizeHebrew(cleanCity)
+                pairedBundles.filter { bundle ->
+                    val forward = bundle.forward.primaryLine
+                    val backward = bundle.backward?.primaryLine
+                    val cityA = forward.originCity.ifBlank { backward?.destinationCity.orEmpty() }.ifBlank { fallbackCityA }
+                    val cityB = forward.destinationCity.ifBlank { backward?.originCity.orEmpty() }.ifBlank { fallbackCityB }
+                    val normOrigCity = OperatorTheme.normalizeHebrew(cityA)
+                    val normDestCity = OperatorTheme.normalizeHebrew(cityB)
+                    normOrigCity.contains(normCity) ||
+                        normDestCity.contains(normCity) ||
+                        citiesMatch(cityA, cleanCity) ||
+                        citiesMatch(cityB, cleanCity)
+                }
+            } else {
+                pairedBundles
+            }
 
-            for (bundle in pairedBundles) {
+            if (cityFilteredBundles.isEmpty()) continue
+
+            val primaryBundles = cityFilteredBundles.filter { !isMinorTimeBundle(it) }
+            val minorBundlesCount = cityFilteredBundles.size - primaryBundles.size
+            val bundlesToDisplay = if (primaryBundles.isNotEmpty()) primaryBundles else cityFilteredBundles
+            val foldedMinorCount = if (primaryBundles.isNotEmpty()) minorBundlesCount else 0
+
+            val matchingItems = bundlesToDisplay.map { bundle ->
                 val forward = bundle.forward.primaryLine
                 val backward = bundle.backward?.primaryLine
 
@@ -1278,67 +1407,92 @@ class TransitRepository(
                     "$cityA ⟷ $cityB"
                 }
 
-                if (cleanCity.isNotEmpty()) {
-                    val normCity = OperatorTheme.normalizeHebrew(cleanCity)
-                    val normOrigCity = OperatorTheme.normalizeHebrew(cityA)
-                    val normDestCity = OperatorTheme.normalizeHebrew(cityB)
-                    val matchesCity = normOrigCity.contains(normCity) ||
-                        normDestCity.contains(normCity) ||
-                        citiesMatch(cityA, cleanCity) ||
-                        citiesMatch(cityB, cleanCity)
-                    if (!matchesCity) {
-                        continue
-                    }
-                }
+                val sameEndpointExtras = (bundle.forward.lines.size - 1).coerceAtLeast(0) +
+                    ((bundle.backward?.lines?.size ?: 1) - 1).coerceAtLeast(0)
 
-                matchingItems.add(
-                    GroupedTransitLine(
-                        lineNumber = forward.lineNumber,
-                        agencyName = forward.agencyName,
-                        agencyId = forward.agencyId,
-                        routeType = forward.routeType,
-                        cityHeader = cityHeader,
-                        primaryOrigin = originStation,
-                        primaryDestination = destStation,
-                        forwardLine = forward,
-                        backwardLine = backward,
-                        isUrban = isUrban,
-                        alternativeLabel = "",
-                        forwardRouteIds = bundle.forward.routeIds,
-                        backwardRouteIds = bundle.backward?.routeIds ?: emptyList(),
-                        isCircular = bundle.forward.isCircular && backward == null
-                    )
+                GroupedTransitLine(
+                    lineNumber = forward.lineNumber,
+                    agencyName = forward.agencyName,
+                    agencyId = forward.agencyId,
+                    routeType = forward.routeType,
+                    cityHeader = cityHeader,
+                    primaryOrigin = originStation,
+                    primaryDestination = destStation,
+                    forwardLine = forward,
+                    backwardLine = backward,
+                    isUrban = isUrban,
+                    alternativeLabel = "",
+                    forwardRouteIds = bundle.forward.routeIds,
+                    backwardRouteIds = bundle.backward?.routeIds ?: emptyList(),
+                    isCircular = bundle.forward.isCircular && backward == null,
+                    extraVariantsCount = sameEndpointExtras,
+                    hasTimeVariants = false
                 )
             }
 
             val showAlternativeNumbers = matchingItems.size > 1
             matchingItems.forEachIndexed { idx, item ->
+                val itemFoldedMinor = if (idx == 0) foldedMinorCount else 0
+                val totalExtras = item.extraVariantsCount + itemFoldedMinor
                 val windowNote = item.forwardLine.activeWindow
                 val label = when {
+                    item.isCircular && showAlternativeNumbers -> "חלופה ${idx + 1} • קו סיבובי"
+                    item.isCircular -> "קו סיבובי"
                     showAlternativeNumbers && windowNote.isNotBlank() -> "חלופה ${idx + 1} ($windowNote)"
                     showAlternativeNumbers -> "חלופה ${idx + 1}"
-                    item.isCircular -> "קו סיבובי"
+                    itemFoldedMinor > 0 -> "+$itemFoldedMinor חלופות זמנים"
+                    totalExtras > 0 -> "+$totalExtras מסלולים"
                     else -> ""
                 }
                 result.add(
-                    if (label.isNotEmpty()) item.copy(alternativeLabel = label)
-                    else item
+                    item.copy(
+                        alternativeLabel = label,
+                        extraVariantsCount = totalExtras,
+                        hasTimeVariants = itemFoldedMinor > 0
+                    )
                 )
             }
         }
 
-        val sortedResult = if (preferredCity.isNotBlank() && cleanCity.isEmpty()) {
-            result.sortedWith(
-                compareBy<GroupedTransitLine>(
-                    { if (it.lineNumber.equals(cleanQuery, ignoreCase = true)) 0 else 1 },
-                    {
-                        val inHomeCity = citiesMatch(it.forwardLine.originCity, preferredCity) ||
-                            citiesMatch(it.forwardLine.destinationCity, preferredCity) ||
-                            citiesMatch(it.cityHeader, preferredCity)
-                        if (inHomeCity) 0 else 1
-                    }
+        val sortedResult = if (preferredCity.isNotBlank()) {
+            val needStopLookupIds = mutableListOf<String>()
+            val directCityMatch = BooleanArray(result.size)
+            for (i in result.indices) {
+                val item = result[i]
+                val matchesEndpoints = citiesMatch(item.forwardLine.originCity, preferredCity) ||
+                    citiesMatch(item.forwardLine.destinationCity, preferredCity) ||
+                    citiesMatch(item.cityHeader, preferredCity)
+                directCityMatch[i] = matchesEndpoints
+                if (!matchesEndpoints) {
+                    needStopLookupIds.add(item.forwardLine.routeId)
+                    item.backwardLine?.routeId?.let { needStopLookupIds.add(it) }
+                }
+            }
+
+            val passingRouteIds = if (needStopLookupIds.isNotEmpty()) {
+                getRouteIdsPassingThroughCity(needStopLookupIds, preferredCity)
+            } else {
+                emptySet()
+            }
+
+            result.indices.sortedWith(
+                compareBy<Int>(
+                    { idx ->
+                        val item = result[idx]
+                        if (cleanQuery.isNotEmpty() && item.lineNumber.equals(cleanQuery, ignoreCase = true)) 0 else 1
+                    },
+                    { idx ->
+                        val item = result[idx]
+                        when {
+                            directCityMatch[idx] -> 0
+                            item.forwardLine.routeId in passingRouteIds ||
+                                (item.backwardLine?.routeId in passingRouteIds) -> 1
+                            else -> 2
+                        }
+                    },
+                    { idx -> idx }
                 )
-            )
+            ).map { result[it] }
         } else {
             result
         }
@@ -1367,7 +1521,8 @@ class TransitRepository(
             alternatives = emptyList(),
             activeAlternativeIndex = 0,
             subVariants = emptyList(),
-            oppositeRouteIds = emptyList()
+            oppositeRouteIds = emptyList(),
+            isCircular = false
         )
 
         val authOfficeLineId = currentLine.officeLineId
@@ -1432,7 +1587,8 @@ class TransitRepository(
                 ),
                 activeAlternativeIndex = 0,
                 subVariants = emptyList(),
-                oppositeRouteIds = emptyList()
+                oppositeRouteIds = emptyList(),
+                isCircular = isCircularLine(currentLine)
             )
         }
 
@@ -1471,6 +1627,7 @@ class TransitRepository(
         }
 
         fun buildDiffSummary(
+            myLine: TransitLine,
             myStops: List<String>,
             otherStopsList: List<List<String>>,
             orig: String,
@@ -1498,72 +1655,110 @@ class TransitRepository(
                 } else if (commonToOthers.isNotEmpty()) {
                     if (isNotEmpty()) append(" • ")
                     append("ללא: ${commonToOthers.take(2).joinToString(", ")}")
+                } else if (activeWindow.isBlank()) {
+                    val altDesc = resolvedAlternativeCode(myLine)
+                    append(" • אותם מוצא ויעד")
+                    if (altDesc.isNotBlank() && altDesc != "#") {
+                        append(" (חלופה $altDesc — שונה בזמנים/לו\"ז)")
+                    } else {
+                        append(" (שונה בזמנים/ימי פעילות)")
+                    }
                 }
                 if (isNotEmpty()) append(" ")
                 append("(${myStops.size} תחנות)")
             }
         }
 
+        val distinctDestsCount = alternativeSides.map { normalizeTerminalName(it.second.primaryLine.destinationName) }.distinct().size
+        val distinctOrigsCount = alternativeSides.map { normalizeTerminalName(it.second.primaryLine.originName) }.distinct().size
+
         val alternatives = alternativeSides.mapIndexed { listIdx, (pairIdx, bundle, oppBundle) ->
-            val primaryStops = stopsByRoute[bundle.primaryLine.routeId].orEmpty()
+            val pLine = bundle.primaryLine
+            val primaryStops = stopsByRoute[pLine.routeId].orEmpty()
             val otherPrimaryStops = alternativeSides
                 .filterIndexed { otherIdx, _ -> otherIdx != listIdx }
                 .map { stopsByRoute[it.second.primaryLine.routeId].orEmpty() }
 
             val summary = buildDiffSummary(
+                myLine = pLine,
                 myStops = primaryStops,
                 otherStopsList = otherPrimaryStops,
-                orig = bundle.primaryLine.originName,
-                dest = bundle.primaryLine.destinationName,
-                activeWindow = bundle.primaryLine.activeWindow
+                orig = pLine.originName,
+                dest = pLine.destinationName,
+                activeWindow = pLine.activeWindow
             )
+
+            val shortDesc = when {
+                distinctDestsCount > 1 && pLine.destinationName.isNotBlank() ->
+                    pLine.destinationName.substringBefore("/").trim()
+                distinctOrigsCount > 1 && pLine.originName.isNotBlank() ->
+                    "מ-${pLine.originName.substringBefore("/").trim()}"
+                pLine.activeWindow.isNotBlank() -> pLine.activeWindow
+                else -> ""
+            }
 
             LineAlternativeOption(
                 index = pairIdx,
                 label = "חלופה ${listIdx + 1}",
-                primaryLine = bundle.primaryLine,
+                primaryLine = pLine,
                 routeIds = bundle.routeIds,
                 oppositeRouteIds = oppBundle?.routeIds ?: emptyList(),
                 differenceSummary = summary,
-                activeWindow = bundle.primaryLine.activeWindow,
-                isPrimary = bundle.primaryLine.isPrimaryAlt
+                activeWindow = pLine.activeWindow,
+                isPrimary = pLine.isPrimaryAlt,
+                shortDescriptor = shortDesc
             )
         }
 
         val resolvedActiveAltIndex = alternatives.indexOfFirst { routeId in it.routeIds }.coerceAtLeast(0)
         val activeAlt = alternatives.getOrNull(resolvedActiveAltIndex)
         val activeSubIds = activeAlt?.routeIds ?: listOf(routeId)
+        val linesByRouteId = siblingLines.associateBy { it.routeId }
 
         val subVariants = if (activeSubIds.size > 1) {
             activeSubIds.mapIndexed { idx, subId ->
+                val subLine = linesByRouteId[subId]
                 val myStops = stopsByRoute[subId].orEmpty()
                 val others = activeSubIds.filter { it != subId }.map { stopsByRoute[it].orEmpty() }
                 val allOtherSet = others.flatten().toSet()
                 val unique = myStops.filter { it !in allOtherSet }
                 val omitted = others.firstOrNull()?.filter { it !in myStops.toSet() }.orEmpty()
+                val win = subLine?.activeWindow.orEmpty()
 
                 val diff = when {
-                    unique.isNotEmpty() -> "דרך ${unique.take(2).joinToString(", ")} (${myStops.size} תחנות)"
-                    omitted.isNotEmpty() -> "מדלג על ${omitted.take(2).joinToString(", ")} (${myStops.size} תחנות)"
-                    else -> "${myStops.size} תחנות"
+                    unique.isNotEmpty() -> {
+                        val prefix = if (win.isNotBlank()) "$win • " else ""
+                        "${prefix}דרך ${unique.take(2).joinToString(", ")} (${myStops.size} תחנות)"
+                    }
+                    omitted.isNotEmpty() -> {
+                        val prefix = if (win.isNotBlank()) "$win • " else ""
+                        "${prefix}מדלג על ${omitted.take(2).joinToString(", ")} (${myStops.size} תחנות)"
+                    }
+                    win.isNotBlank() -> "$win (${myStops.size} תחנות)"
+                    else -> "אותן תחנות — שונה בלו\"ז/שעות (${myStops.size} תחנות)"
                 }
 
                 SubVariantInfo(
                     routeId = subId,
-                    label = "מסלול ${idx + 1}",
+                    label = if (win.isNotBlank()) "מסלול ${idx + 1} ($win)" else "מסלול ${idx + 1}",
                     stopCount = myStops.size,
-                    differenceSummary = diff
+                    differenceSummary = diff,
+                    activeWindow = win
                 )
             }
         } else {
             emptyList()
         }
 
+        val activeBundleIsCircular = alternativeSides.getOrNull(resolvedActiveAltIndex)?.second?.isCircular
+            ?: isCircularLine(currentLine)
+
         return LineDetailsContext(
             alternatives = alternatives,
             activeAlternativeIndex = resolvedActiveAltIndex,
             subVariants = subVariants,
-            oppositeRouteIds = activeAlt?.oppositeRouteIds ?: emptyList()
+            oppositeRouteIds = activeAlt?.oppositeRouteIds ?: emptyList(),
+            isCircular = activeBundleIsCircular
         )
     }
 
