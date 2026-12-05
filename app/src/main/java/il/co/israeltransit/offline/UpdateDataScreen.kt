@@ -979,26 +979,6 @@ fun UpdateDataScreen(
                         val ghRoot = mapStorage.getGraphHopperDirectory()
                         sb.appendLine("GH Root: ${ghRoot.absolutePath} (exists=${ghRoot.exists()}, isDir=${ghRoot.isDirectory}, canRead=${ghRoot.canRead()})")
 
-                        fun dumpDir(dir: java.io.File, indent: String) {
-                            val children = dir.listFiles()?.sortedBy { it.name }.orEmpty()
-                            if (children.isEmpty()) {
-                                sb.appendLine("${indent}(empty)")
-                            } else {
-                                children.forEach { f ->
-                                    if (f.isDirectory) {
-                                        sb.appendLine("${indent}[DIR] ${f.name}")
-                                        dumpDir(f, "$indent  ")
-                                    } else {
-                                        sb.appendLine("${indent}${f.name} (${f.length()} bytes)")
-                                    }
-                                }
-                            }
-                        }
-                        if (ghRoot.exists()) {
-                            sb.appendLine("=== GH FILES ===")
-                            dumpDir(ghRoot, "  ")
-                        }
-
                         val resolvedDir = if (java.io.File(ghRoot, "properties").isFile || java.io.File(ghRoot, "nodes").isFile) {
                             ghRoot
                         } else {
@@ -1008,24 +988,67 @@ fun UpdateDataScreen(
                         }
                         sb.appendLine("ResolvedDir: ${resolvedDir.absolutePath}")
 
-                        val propsFile = java.io.File(resolvedDir, "properties")
-                        if (propsFile.isFile) {
-                            sb.appendLine("=== PROPERTIES (READABLE) ===")
-                            val rawText = propsFile.readBytes()
-                                .map { b ->
-                                    val c = b.toInt() and 0xFF
-                                    if (c == 10 || c == 13 || (c in 32..126)) c.toChar() else ' '
+                        sb.appendLine("=== DIRECT GRAPHHOPPER PROBE (FIRST RUN) ===")
+                        var gh: com.graphhopper.GraphHopper? = null
+                        try {
+                            gh = object : com.graphhopper.GraphHopper() {
+                                override fun createWeightingFactory(): com.graphhopper.routing.WeightingFactory {
+                                    val delegate = super.createWeightingFactory()
+                                    return object : com.graphhopper.routing.WeightingFactory {
+                                        override fun createWeighting(
+                                            p: com.graphhopper.config.Profile,
+                                            requestHints: com.graphhopper.util.PMap,
+                                            disableTurnCosts: Boolean
+                                        ): com.graphhopper.routing.weighting.Weighting {
+                                            if (p.weighting == "custom") {
+                                                val em = getEncodingManager()
+                                                val accessEnc = em.getBooleanEncodedValue(com.graphhopper.routing.ev.VehicleAccess.key("foot"))
+                                                val speedEnc = em.getDecimalEncodedValue(com.graphhopper.routing.ev.VehicleSpeed.key("foot"))
+                                                val base = com.graphhopper.routing.weighting.FastestWeighting(accessEnc, speedEnc)
+                                                return object : com.graphhopper.routing.weighting.Weighting by base {
+                                                    override fun getName(): String = "custom"
+                                                }
+                                            }
+                                            return delegate.createWeighting(p, requestHints, disableTurnCosts)
+                                        }
+                                    }
                                 }
-                                .joinToString("")
-                            rawText.lines()
-                                .map { it.trim() }
-                                .filter { it.contains('=') }
-                                .forEach { line ->
-                                    val clean = if (line.contains("datareader.")) {
-                                        line.substring(line.indexOf("datareader."))
-                                    } else line
-                                    sb.appendLine(clean.take(300))
+                            }
+                            val prof = com.graphhopper.config.Profile("foot").apply {
+                                setVehicle("foot")
+                                setWeighting("custom")
+                                setTurnCosts(false)
+                                setCustomModel(com.graphhopper.util.CustomModel().setDistanceInfluence(70.0))
+                            }
+                            gh.setGraphHopperLocation(resolvedDir.absolutePath)
+                            gh.setAllowWrites(false)
+                            gh.setProfiles(prof)
+                            val loaded = gh.load()
+                            sb.appendLine("Direct(custom+70) load()=$loaded")
+                            if (loaded) {
+                                val req = com.graphhopper.GHRequest(31.7890, 35.2030, 31.7850, 35.2080)
+                                    .setProfile("foot")
+                                    .setLocale(java.util.Locale.forLanguageTag("he"))
+                                    .putHint(com.graphhopper.util.Parameters.Routing.MAX_VISITED_NODES, 120_000)
+                                val resp = gh.route(req)
+                                if (resp.hasErrors()) {
+                                    sb.appendLine("Direct route errors:")
+                                    resp.errors.forEach { err ->
+                                        sb.appendLine(err.stackTraceToString().take(3500))
+                                    }
+                                } else {
+                                    val best = resp.best
+                                    sb.appendLine("Direct route OK: dist=${best.distance}, timeMs=${best.time}, pts=${best.points.size()}")
                                 }
+                            }
+                        } catch (t: Throwable) {
+                            sb.appendLine("Direct EXCEPTION:")
+                            sb.appendLine(t.stackTraceToString().take(4000))
+                        } finally {
+                            try {
+                                gh?.close()
+                            } catch (_: Throwable) {
+                            }
                         }
 
                         sb.appendLine("=== APP ROUTER TEST ===")
@@ -1048,51 +1071,9 @@ fun UpdateDataScreen(
                             }
                             sb.appendLine("findRoute($label): $resDesc | lastLoadError=${router.getLastLoadError()}")
                         }
-
-                        sb.appendLine("=== DIRECT GRAPHHOPPER PROBE ===")
-                        for ((wName, useCm) in listOf("fastest" to false, "custom" to true)) {
-                            var gh: com.graphhopper.GraphHopper? = null
-                            try {
-                                gh = com.graphhopper.GraphHopper()
-                                val prof = com.graphhopper.config.Profile("foot").apply {
-                                    setVehicle("foot")
-                                    setWeighting(wName)
-                                    setTurnCosts(false)
-                                    if (useCm) setCustomModel(com.graphhopper.util.CustomModel())
-                                }
-                                gh.setGraphHopperLocation(resolvedDir.absolutePath)
-                                gh.setAllowWrites(false)
-                                gh.setProfiles(prof)
-                                val loaded = gh.load()
-                                sb.appendLine("Direct($wName) load()=$loaded")
-                                if (loaded) {
-                                    val req = com.graphhopper.GHRequest(31.7890, 35.2030, 31.7850, 35.2080)
-                                        .setProfile("foot")
-                                        .setLocale(java.util.Locale.forLanguageTag("he"))
-                                    val resp = gh.route(req)
-                                    if (resp.hasErrors()) {
-                                        sb.appendLine("Direct($wName) route errors:")
-                                        resp.errors.forEach { err ->
-                                            sb.appendLine(err.stackTraceToString().take(1500))
-                                        }
-                                    } else {
-                                        val best = resp.best
-                                        sb.appendLine("Direct($wName) route OK: dist=${best.distance}, timeMs=${best.time}, pts=${best.points.size()}")
-                                    }
-                                }
-                            } catch (t: Throwable) {
-                                sb.appendLine("Direct($wName) EXCEPTION:")
-                                sb.appendLine(t.stackTraceToString().take(2000))
-                            } finally {
-                                try {
-                                    gh?.close()
-                                } catch (_: Throwable) {
-                                }
-                            }
-                        }
                     } catch (t: Throwable) {
                         sb.appendLine("DIAG OUTER EXCEPTION:")
-                        sb.appendLine(t.stackTraceToString().take(2000))
+                        sb.appendLine(t.stackTraceToString().take(3000))
                     }
 
                     withContext(Dispatchers.Main) {
