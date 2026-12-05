@@ -1,3 +1,4 @@
+// app/src/main/java/il/co/israeltransit/offline/LineSearchScreen.kt
 package il.co.israeltransit.offline
 
 import android.content.Context
@@ -30,6 +31,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.database.TransitV6Codec
@@ -280,6 +284,23 @@ private fun getTripStopTimes(database: TransitDatabase, tripId: String): Map<Str
     return result
 }
 
+private fun formatAlternativeChipLabel(alt: TransitRepository.LineAlternativeOption): String {
+    val descriptor = alt.shortDescriptor.trim()
+    val window = alt.activeWindow.trim()
+    return buildString {
+        append(alt.label)
+        if (descriptor.isNotBlank() && descriptor != window) {
+            append(": ")
+            append(descriptor)
+        }
+        if (window.isNotBlank()) {
+            append(" (")
+            append(window)
+            append(")")
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LineSearchScreen(
@@ -291,6 +312,7 @@ fun LineSearchScreen(
     onPlanRouteTo: ((TransitRepository.TransitStop) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val database = remember(context) { TransitDatabase(context) }
@@ -298,7 +320,27 @@ fun LineSearchScreen(
     val variantRepository = remember(database) { RouteVariantRepository(database) }
     val scheduleRepo = remember(database) { TransitScheduleRepository(database) }
     val mapStorage = remember(context) { OfflineMapStorage(context) }
+    var settingsVersion by remember { mutableIntStateOf(0) }
+    val settings = remember(context, settingsVersion) { TransitSettings(context) }
     val scope = rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                settingsVersion++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isCompact = settings.densityMode == AppDensityMode.COMPACT
+    val highContrast = settings.highContrastMode
+    val cardPad = if (isCompact) 10.dp else 14.dp
+    val directionRowPad = if (isCompact) 10.dp else 12.dp
+    val headerPadV = if (isCompact) 6.dp else 8.dp
+    val cardVerticalPad = if (isCompact) 2.dp else 4.dp
+    val sectionSpacing = if (isCompact) 10.dp else 14.dp
 
     var query by remember { mutableStateOf(initialLine ?: "") }
     var cityFilter by remember { mutableStateOf("") }
@@ -386,7 +428,7 @@ fun LineSearchScreen(
         }
     }
 
-    LaunchedEffect(query, cityFilter, agencyFilter) {
+    LaunchedEffect(query, cityFilter, agencyFilter, settings.homeCity) {
         val q = query.trim()
         val c = cityFilter.trim()
         val a = agencyFilter.trim()
@@ -395,12 +437,14 @@ fun LineSearchScreen(
             groupedLines = emptyList()
         } else {
             delay(200)
+            val homeCity = settings.homeCity
             groupedLines = withContext(Dispatchers.IO) {
                 repository.searchGroupedLines(
                     query = q,
                     cityFilter = c,
                     agencyFilter = a,
-                    limit = 50
+                    limit = 50,
+                    preferredCity = homeCity
                 )
             }
         }
@@ -535,7 +579,7 @@ fun LineSearchScreen(
                         Text(stringResource(R.string.ui_fafbb6), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         ctx.alternatives.forEach { alt ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                val altTitle = if (alt.activeWindow.isNotBlank()) "${alt.label} (${alt.activeWindow})" else alt.label
+                                val altTitle = formatAlternativeChipLabel(alt)
                                 Text(altTitle, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.secondary)
                                 Text(alt.differenceSummary, style = MaterialTheme.typography.bodySmall)
                             }
@@ -782,7 +826,7 @@ fun LineSearchScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(sectionSpacing)
     ) {
         SearchScreenTopHeader(
             title = if (selectedLine == null) stringResource(R.string.ui_44a8a7) else "קו ${selectedLine!!.lineNumber}",
@@ -918,23 +962,26 @@ fun LineSearchScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = cardVerticalPad),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    border = BorderStroke(
+                        width = if (highContrast) 2.2.dp else 1.8.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrast) 0.55f else 0.35f)
+                    ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                 ) {
                     Column {
-                        Row(
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = headerPadV),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f).padding(end = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -947,35 +994,40 @@ fun LineSearchScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (group.alternativeLabel.isNotBlank()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
-                                    ) {
+
+                            if (group.alternativeLabel.isNotBlank() || group.cityHeader.isNotBlank()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (group.alternativeLabel.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = group.alternativeLabel,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.secondary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (group.cityHeader.isNotBlank()) {
                                         Text(
-                                            text = group.alternativeLabel,
-                                            fontSize = 11.sp,
+                                            text = group.cityHeader,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                }
-                                if (group.cityHeader.isNotBlank()) {
-                                    Text(
-                                        text = group.cityHeader,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
@@ -994,12 +1046,18 @@ fun LineSearchScreen(
                                     selectedRouteId = group.forwardLine.routeId
                                     selectedLine = group.forwardLine
                                 }
-                                .padding(12.dp),
+                                .padding(directionRowPad),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                Text(formatDirectionText(group.forwardLine, group.isUrban), fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                Text(
+                                    text = OperatorTheme.buildFromToAnnotatedText(
+                                        formatDirectionText(group.forwardLine, group.isUrban)
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                )
                             }
                             Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
@@ -1020,12 +1078,18 @@ fun LineSearchScreen(
                                         selectedRouteId = group.backwardLine.routeId
                                         selectedLine = group.backwardLine
                                     }
-                                    .padding(12.dp),
+                                    .padding(directionRowPad),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                    Text(formatDirectionText(group.backwardLine, group.isUrban), fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    Text(
+                                        text = OperatorTheme.buildFromToAnnotatedText(
+                                            formatDirectionText(group.backwardLine, group.isUrban)
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp
+                                    )
                                 }
                                 Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
@@ -1049,14 +1113,19 @@ fun LineSearchScreen(
             val isUrbanLine = cardLine.originCity.isNotBlank() && cardLine.destinationCity.isNotBlank() &&
                 (normOrigCity == normDestCity || normOrigCity.contains(normDestCity) || normDestCity.contains(normOrigCity))
 
+            val detailsCardBorder = BorderStroke(
+                width = if (highContrast) 1.5.dp else 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrast) 0.40f else 0.15f)
+            )
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                border = detailsCardBorder,
                 elevation = CardDefaults.cardElevation(2.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1085,7 +1154,7 @@ fun LineSearchScreen(
 
                             if (topCityLabel.isNotBlank()) {
                                 Text(
-                                    text = "• $topCityLabel",
+                                    text = OperatorTheme.buildFromToAnnotatedText("• $topCityLabel"),
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -1093,7 +1162,8 @@ fun LineSearchScreen(
                                 )
                             }
 
-                            if (cardLine.directionCode == "3") {
+                            val isCircularDisplayed = ctx?.isCircular ?: repository.isCircularLine(cardLine)
+                            if (isCircularDisplayed) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)
@@ -1152,7 +1222,11 @@ fun LineSearchScreen(
 
                     val mainHeading = if (destFull.isNotBlank()) "מ- $originFull ← ל- $destFull" else originFull
 
-                    Text(mainHeading, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                    Text(
+                        text = OperatorTheme.buildFromToAnnotatedText(mainHeading),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp
+                    )
                     Text(stringResource(R.string.ui_e0e1dc, currentStops.size), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
 
                     // בורר חלופות עליון מובחן (רק כשיש לקו מספר חלופות בעלות מוצא/יעד שונה)
@@ -1166,7 +1240,7 @@ fun LineSearchScreen(
                         ) {
                             ctx.alternatives.forEachIndexed { idx, alt ->
                                 val selected = !isAllAlternativesMode && ctx.activeAlternativeIndex == idx
-                                val altChipText = if (alt.activeWindow.isNotBlank()) "${alt.label} (${alt.activeWindow})" else alt.label
+                                val altChipText = formatAlternativeChipLabel(alt)
                                 FilterChip(
                                     selected = selected,
                                     onClick = {
@@ -1239,10 +1313,10 @@ fun LineSearchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                border = detailsCardBorder,
                 elevation = CardDefaults.cardElevation(2.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(stringResource(R.string.ui_35311b), fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
 
                     // בורר משני קומפקטי לתתי-מסלולים בעלי אותם מוצא ויעד (ברירת מחדל: אוטומטי לפי שעה)
@@ -1464,10 +1538,10 @@ fun LineSearchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                border = detailsCardBorder,
                 elevation = CardDefaults.cardElevation(2.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.ui_5de725), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1579,7 +1653,7 @@ fun LineSearchScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth().height(200.dp),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    border = detailsCardBorder
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         OfflineMapView(
