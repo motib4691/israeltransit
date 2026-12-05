@@ -958,5 +958,203 @@ fun UpdateDataScreen(
                 )
             }
         }
+        var diagRunning by remember { mutableStateOf(false) }
+        var diagReport by remember { mutableStateOf<String?>(null) }
+        val diagScope = rememberCoroutineScope()
+
+        OutlinedButton(
+            onClick = {
+                if (diagRunning) return@OutlinedButton
+                diagRunning = true
+                diagScope.launch(Dispatchers.IO) {
+                    val sb = StringBuilder()
+                    try {
+                        sb.appendLine("=== DEVICE & MEMORY ===")
+                        sb.appendLine("Model: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, SDK: ${android.os.Build.VERSION.SDK_INT}")
+                        sb.appendLine("MaxHeapMB: ${Runtime.getRuntime().maxMemory() / (1024 * 1024)}")
+                        val storageDir = il.co.israeltransit.offline.database.TransitStorage(appContext).getSelectedDirectory()
+                        sb.appendLine("StorageDir: ${storageDir.absolutePath}")
+                        sb.appendLine("isWalkingGraphAvailable: ${mapStorage.isWalkingGraphAvailable()}")
+
+                        val ghRoot = mapStorage.getGraphHopperDirectory()
+                        sb.appendLine("GH Root: ${ghRoot.absolutePath} (exists=${ghRoot.exists()}, isDir=${ghRoot.isDirectory}, canRead=${ghRoot.canRead()})")
+
+                        fun dumpDir(dir: java.io.File, indent: String) {
+                            val children = dir.listFiles()?.sortedBy { it.name }.orEmpty()
+                            if (children.isEmpty()) {
+                                sb.appendLine("${indent}(empty)")
+                            } else {
+                                children.forEach { f ->
+                                    if (f.isDirectory) {
+                                        sb.appendLine("${indent}[DIR] ${f.name}")
+                                        dumpDir(f, "$indent  ")
+                                    } else {
+                                        sb.appendLine("${indent}${f.name} (${f.length()} bytes)")
+                                    }
+                                }
+                            }
+                        }
+                        if (ghRoot.exists()) {
+                            sb.appendLine("=== GH FILES ===")
+                            dumpDir(ghRoot, "  ")
+                        }
+
+                        val resolvedDir = if (java.io.File(ghRoot, "properties").isFile || java.io.File(ghRoot, "nodes").isFile) {
+                            ghRoot
+                        } else {
+                            ghRoot.listFiles()?.firstOrNull {
+                                it.isDirectory && (java.io.File(it, "properties").isFile || java.io.File(it, "nodes").isFile)
+                            } ?: ghRoot
+                        }
+                        sb.appendLine("ResolvedDir: ${resolvedDir.absolutePath}")
+
+                        val propsFile = java.io.File(resolvedDir, "properties")
+                        if (propsFile.isFile) {
+                            sb.appendLine("=== PROPERTIES (READABLE) ===")
+                            val rawText = propsFile.readBytes()
+                                .map { b ->
+                                    val c = b.toInt() and 0xFF
+                                    if (c == 10 || c == 13 || (c in 32..126)) c.toChar() else ' '
+                                }
+                                .joinToString("")
+                            rawText.lines()
+                                .map { it.trim() }
+                                .filter { it.contains('=') }
+                                .forEach { line ->
+                                    val clean = if (line.contains("datareader.")) {
+                                        line.substring(line.indexOf("datareader."))
+                                    } else line
+                                    sb.appendLine(clean.take(300))
+                                }
+                        }
+
+                        sb.appendLine("=== APP ROUTER TEST ===")
+                        val router = il.co.israeltransit.offline.routing.GraphHopperWalkingRouter(appContext)
+                        sb.appendLine("router.isAvailable: ${router.isAvailable()}")
+                        router.warmUp()
+                        sb.appendLine("after warmUp lastLoadError: ${router.getLastLoadError()}")
+
+                        val tests = listOf(
+                            "JLM" to doubleArrayOf(31.7890, 35.2030, 31.7850, 35.2080),
+                            "TLV" to doubleArrayOf(32.0741, 34.7922, 32.0705, 34.7875)
+                        )
+                        for ((label, c) in tests) {
+                            val res = router.findRoute(c[0], c[1], c[2], c[3])
+                            val resDesc = when (res) {
+                                is il.co.israeltransit.offline.routing.WalkingRouteResult.Success ->
+                                    "Success(dist=${res.route.distanceMeters}, sec=${res.route.estimatedSeconds}, pts=${res.route.points.size}, inst=${res.route.instructions.size})"
+                                is il.co.israeltransit.offline.routing.WalkingRouteResult.NoRoute -> "NoRoute"
+                                is il.co.israeltransit.offline.routing.WalkingRouteResult.InvalidInput -> "InvalidInput(${res.reason})"
+                            }
+                            sb.appendLine("findRoute($label): $resDesc | lastLoadError=${router.getLastLoadError()}")
+                        }
+
+                        sb.appendLine("=== DIRECT GRAPHHOPPER PROBE ===")
+                        for ((wName, useCm) in listOf("fastest" to false, "custom" to true)) {
+                            var gh: com.graphhopper.GraphHopper? = null
+                            try {
+                                gh = com.graphhopper.GraphHopper()
+                                val prof = com.graphhopper.config.Profile("foot").apply {
+                                    setVehicle("foot")
+                                    setWeighting(wName)
+                                    setTurnCosts(false)
+                                    if (useCm) setCustomModel(com.graphhopper.util.CustomModel())
+                                }
+                                gh.setGraphHopperLocation(resolvedDir.absolutePath)
+                                gh.setAllowWrites(false)
+                                gh.setProfiles(prof)
+                                val loaded = gh.load()
+                                sb.appendLine("Direct($wName) load()=$loaded")
+                                if (loaded) {
+                                    val req = com.graphhopper.GHRequest(31.7890, 35.2030, 31.7850, 35.2080)
+                                        .setProfile("foot")
+                                        .setLocale(java.util.Locale.forLanguageTag("he"))
+                                    val resp = gh.route(req)
+                                    if (resp.hasErrors()) {
+                                        sb.appendLine("Direct($wName) route errors:")
+                                        resp.errors.forEach { err ->
+                                            sb.appendLine(err.stackTraceToString().take(1500))
+                                        }
+                                    } else {
+                                        val best = resp.best
+                                        sb.appendLine("Direct($wName) route OK: dist=${best.distance}, timeMs=${best.time}, pts=${best.points.size()}")
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                sb.appendLine("Direct($wName) EXCEPTION:")
+                                sb.appendLine(t.stackTraceToString().take(2000))
+                            } finally {
+                                try {
+                                    gh?.close()
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        sb.appendLine("DIAG OUTER EXCEPTION:")
+                        sb.appendLine(t.stackTraceToString().take(2000))
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        diagReport = sb.toString()
+                        diagRunning = false
+                    }
+                }
+            },
+            enabled = !busy && !diagRunning,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (diagRunning) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("בודק מנוע הליכה...")
+            } else {
+                Text("🔧 בדיקת אבחון למנוע הליכה (זמני)")
+            }
+        }
+
+        diagReport?.let { report ->
+            AlertDialog(
+                onDismissRequest = { diagReport = null },
+                title = {
+                    Text(
+                        text = "דוח אבחון מנוע הליכה",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 400.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = report,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(report))
+                            Toast.makeText(context, "הדוח הועתק ללוח!", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text("העתק דוח")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { diagReport = null }) {
+                        Text("סגירה")
+                    }
+                }
+            )
+        }
     }
 }
