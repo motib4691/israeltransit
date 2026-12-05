@@ -1,3 +1,4 @@
+// app/src/main/java/il/co/israeltransit/offline/routing/GraphHopperEngine.kt
 package il.co.israeltransit.offline.routing
 
 import com.graphhopper.GHRequest
@@ -32,7 +33,8 @@ internal class GraphHopperEngine {
         val profileName: String,
         val weighting: String,
         val hasCh: Boolean,
-        val hasLm: Boolean
+        val hasLm: Boolean,
+        val distanceInfluence: Double? = null
     )
 
     private val lock = Any()
@@ -236,10 +238,12 @@ internal class GraphHopperEngine {
         val hasLm = pName in lmProfiles
 
         return listOf(
-            LoadAttempt(pName, "fastest", hasCh, hasLm),
-            LoadAttempt(pName, "custom", hasCh, hasLm),
-            LoadAttempt(pName, "fastest", hasCh = false, hasLm = false),
-            LoadAttempt(pName, "custom", hasCh = false, hasLm = false)
+            LoadAttempt(pName, "custom", hasCh, hasLm, 70.0),
+            LoadAttempt(pName, "custom", hasCh, hasLm, null),
+            LoadAttempt(pName, "fastest", hasCh, hasLm, null),
+            LoadAttempt(pName, "custom", hasCh = false, hasLm = false, 70.0),
+            LoadAttempt(pName, "custom", hasCh = false, hasLm = false, null),
+            LoadAttempt(pName, "fastest", hasCh = false, hasLm = false, null)
         ).distinct()
     }
 
@@ -249,7 +253,11 @@ internal class GraphHopperEngine {
             setWeighting(attempt.weighting)
             setTurnCosts(false)
             if (attempt.weighting == "custom") {
-                setCustomModel(CustomModel())
+                val cm = CustomModel()
+                if (attempt.distanceInfluence != null) {
+                    cm.setDistanceInfluence(attempt.distanceInfluence)
+                }
+                setCustomModel(cm)
             }
         }
 
