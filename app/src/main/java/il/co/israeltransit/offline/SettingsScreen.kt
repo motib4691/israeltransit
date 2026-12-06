@@ -1,3 +1,4 @@
+// app/src/main/java/il/co/israeltransit/offline/SettingsScreen.kt
 package il.co.israeltransit.offline
 
 import android.app.Activity
@@ -226,6 +227,107 @@ private fun <T> CompactSegmentedTwoRowGrid(
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactFontScaleSegmentedBar(
+    selected: AppFontScale,
+    onSelect: (AppFontScale) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val defaultOption = AppFontScale.DEVICE_DEFAULT
+    val customSizes = listOf(
+        AppFontScale.SMALL,
+        AppFontScale.NORMAL,
+        AppFontScale.LARGE,
+        AppFontScale.EXTRA_LARGE
+    )
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val isDefaultSelected = selected == defaultOption
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (isDefaultSelected) MaterialTheme.colorScheme.primary
+                        else Color.Transparent
+                    )
+                    .clickable { onSelect(defaultOption) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = defaultOption.title,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = if (isDefaultSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isDefaultSelected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                customSizes.forEachIndexed { index, scaleItem ->
+                    val isSelected = selected == scaleItem
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primary
+                                else Color.Transparent
+                            )
+                            .clickable { onSelect(scaleItem) }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = scaleItem.title,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (index < customSizes.lastIndex) {
+                        VerticalDivider(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(vertical = 6.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                    }
                 }
             }
         }
@@ -524,12 +626,6 @@ fun SettingsScreen(
                 Text(stringResource(R.string.ui_b95e2a))
             }
         }
-
-        Text(
-            text = stringResource(R.string.ui_9bf280),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
 
         // 1. כרטיס תכנון מסלול והעדפות
         Card(
@@ -1053,6 +1149,7 @@ fun SettingsScreen(
                             Text(
                                 text = theme.title,
                                 fontSize = 11.sp,
+                                lineHeight = 13.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 textAlign = TextAlign.Center
                             )
@@ -1069,43 +1166,54 @@ fun SettingsScreen(
                     fontSize = 13.sp
                 )
 
-                FlowRow(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    AppBackgroundColor.entries.forEach { bg ->
-                        val swatchColor = if (isDarkNow) {
-                            bg.darkColor ?: colorTheme.backgroundDark
-                        } else {
-                            bg.lightColor ?: colorTheme.backgroundLight
-                        }
-                        FilterChip(
-                            selected = backgroundColor == bg,
-                            onClick = {
-                                backgroundColor = bg
-                                settings.backgroundColor = bg
-                                onSettingsChanged()
-                            },
-                            leadingIcon = {
-                                Box(
+                    AppBackgroundColor.entries.chunked(4).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowItems.forEach { bg ->
+                                val isSelected = backgroundColor == bg
+                                val swatchColor = if (isDarkNow) {
+                                    bg.darkColor ?: colorTheme.backgroundDark
+                                } else {
+                                    bg.lightColor ?: colorTheme.backgroundLight
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(swatchColor)
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = bg.title,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
+                                        .weight(1f)
+                                        .clickable {
+                                            backgroundColor = bg
+                                            settings.backgroundColor = bg
+                                            onSettingsChanged()
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor)
+                                            .border(
+                                                width = if (isSelected) 3.dp else 1.dp,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
+                                                shape = CircleShape
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = bg.title,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1118,31 +1226,14 @@ fun SettingsScreen(
                     fontSize = 13.sp
                 )
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AppFontScale.entries.forEach { scaleItem ->
-                        FilterChip(
-                            selected = fontScale == scaleItem,
-                            onClick = {
-                                fontScale = scaleItem
-                                settings.fontScale = scaleItem
-                                onSettingsChanged()
-                            },
-                            label = {
-                                Text(
-                                    text = scaleItem.title,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
+                CompactFontScaleSegmentedBar(
+                    selected = fontScale,
+                    onSelect = { scaleItem ->
+                        fontScale = scaleItem
+                        settings.fontScale = scaleItem
+                        onSettingsChanged()
                     }
-                }
+                )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
