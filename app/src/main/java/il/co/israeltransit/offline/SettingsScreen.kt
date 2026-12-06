@@ -1,4 +1,4 @@
-// app/src/main/java/il/co/israeltransit/offline/SettingsScreen.kt
+
 package il.co.israeltransit.offline
 
 import android.app.Activity
