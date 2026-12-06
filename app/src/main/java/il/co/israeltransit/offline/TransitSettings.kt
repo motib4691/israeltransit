@@ -1,3 +1,4 @@
+// app/src/main/java/il/co/israeltransit/offline/TransitSettings.kt
 package il.co.israeltransit.offline
 
 import android.content.Context
@@ -42,7 +43,13 @@ enum class AppBackgroundColor(
     SOFT_BLUE("כחול רך", Color(0xFFE3EFFD), Color(0xFF0E1B2E)),
     WARM_CREAM("שמנת חם", Color(0xFFF8F2E4), Color(0xFF1F1A11)),
     CLEAN_GRAY("אפור נקי", Color(0xFFECEFF4), Color(0xFF141820)),
-    SOFT_PURPLE("סגול רך", Color(0xFFEEEAF9), Color(0xFF191428))
+    SOFT_PURPLE("סגול רך", Color(0xFFEEEAF9), Color(0xFF191428)),
+    STRONG_GREEN("ירוק חזק", Color(0xFFA5DFB6), Color(0xFF082E17)),
+    STRONG_BLUE("כחול חזק", Color(0xFFA8CEFA), Color(0xFF092246)),
+    STRONG_GOLD("צהוב חם", Color(0xFFF3D58A), Color(0xFF2D2106)),
+    STRONG_PURPLE("סגול חזק", Color(0xFFC8B9F6), Color(0xFF201342)),
+    STRONG_ROSE("ורוד עמוק", Color(0xFFF4B6C2), Color(0xFF33111A)),
+    STRONG_SLATE("אפור כהה", Color(0xFFB8C2CE), Color(0xFF06090F))
 }
 
 enum class AppDensityMode(val title: String) {
