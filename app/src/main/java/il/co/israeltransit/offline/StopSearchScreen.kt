@@ -22,6 +22,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -31,8 +32,12 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.maps.OfflineMapStorage
@@ -59,6 +64,11 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+
+private enum class StopFilterMode {
+    NOW,
+    CUSTOM
+}
 
 private fun loadStopCoordinatesById(database: TransitDatabase, stopId: String): Pair<Double, Double>? {
     val db = database.openReadOnly() ?: return null
@@ -211,12 +221,42 @@ fun StopSearchScreen(
     onPlanRouteTo: ((TransitRepository.TransitStop) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dirArrow = if (isRtl) "←" else "→"
+    fun bidi(text: String): String = if (isRtl || text.isBlank()) text else "\u2068$text\u2069"
+
     val database = remember(context) { TransitDatabase(context) }
     val repository = remember(database) { TransitRepository(database) }
     val scheduleRepo = remember(database) { TransitScheduleRepository(database) }
     val mapStorage = remember(context) { OfflineMapStorage(context) }
-    val settings = remember(context) { TransitSettings(context) }
-    val savedRefs = remember(context) { loadSearchSavedRefs(context) }
+    var settingsVersion by remember { mutableIntStateOf(0) }
+    val settings = remember(context, settingsVersion) { TransitSettings(context) }
+    val savedRefs = remember(context, settingsVersion) { loadSearchSavedRefs(context) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                settingsVersion++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isCompact = settings.densityMode == AppDensityMode.COMPACT
+    val highContrast = settings.highContrastMode
+    val cardPad = if (isCompact) 10.dp else 14.dp
+    val cardVerticalPad = if (isCompact) 2.dp else 4.dp
+    val sectionSpacing = if (isCompact) 10.dp else 14.dp
+    val cardBorder = BorderStroke(
+        width = if (highContrast) 1.5.dp else 1.dp,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrast) 0.40f else 0.12f)
+    )
+    val resultCardBorder = BorderStroke(
+        width = if (highContrast) 2.2.dp else 1.8.dp,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrast) 0.55f else 0.35f)
+    )
 
     var query by rememberSaveable { mutableStateOf("") }
     var groupedResults by remember { mutableStateOf(emptyList<TransitRepository.DualStopGroup>()) }
@@ -230,11 +270,11 @@ fun StopSearchScreen(
 
     var stopCity by remember { mutableStateOf("") }
     var departures by remember { mutableStateOf(emptyList<TransitScheduleRepository.Departure>()) }
-    var lines by remember { mutableStateOf(emptyList<TransitRepository.TransitLine>()) }
+    var groupedLines by remember { mutableStateOf(emptyList<TransitRepository.StopTransitLineGroup>()) }
     var lineStatuses by remember { mutableStateOf<Map<String, TransitScheduleRepository.LineStopStatus>>(emptyMap()) }
     var departuresLimit by remember { mutableIntStateOf(10) }
 
-    var filterMode by remember { mutableStateOf("עכשיו") }
+    var filterMode by remember { mutableStateOf(StopFilterMode.NOW) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var selectedTime by remember { mutableStateOf(LocalTime.now()) }
 
@@ -321,11 +361,11 @@ fun StopSearchScreen(
         if (stop != null) {
             val effectiveStopId = selectedPlatformId ?: stop.stopId
             val nowTime = LocalDateTime.now()
-            val queryTime = if (filterMode == "עכשיו") nowTime else LocalDateTime.of(selectedDate, selectedTime)
+            val queryTime = if (filterMode == StopFilterMode.NOW) nowTime else LocalDateTime.of(selectedDate, selectedTime)
             departures = withContext(Dispatchers.IO) {
                 scheduleRepo.upcomingDepartures(effectiveStopId, now = queryTime, limit = departuresLimit)
             }
-            lines = withContext(Dispatchers.IO) { repository.getLinesForStop(effectiveStopId, 100) }
+            groupedLines = withContext(Dispatchers.IO) { repository.getGroupedLinesForStop(effectiveStopId, 100) }
             lineStatuses = withContext(Dispatchers.IO) { scheduleRepo.getLineStatusesForStop(effectiveStopId, now = nowTime) }
         }
     }
@@ -428,7 +468,7 @@ fun StopSearchScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showPlatformPickerDialog = false }) { Text("סגירה") }
+                TextButton(onClick = { showPlatformPickerDialog = false }) { Text(stringResource(R.string.ui_39d88b)) }
             }
         )
     }
@@ -446,7 +486,7 @@ fun StopSearchScreen(
                 }) { Text(stringResource(R.string.ui_07aecd)) }
             },
             dismissButton = {
-                TextButton(onClick = { historyItemToDelete = null }) { Text("ביטול") }
+                TextButton(onClick = { historyItemToDelete = null }) { Text(stringResource(R.string.ui_5fac05)) }
             }
         )
     }
@@ -484,7 +524,7 @@ fun StopSearchScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(sectionSpacing)
     ) {
         SearchScreenTopHeader(
             title = if (selectedStop == null) stringResource(R.string.ui_07ae91) else stringResource(R.string.ui_286744),
@@ -530,10 +570,10 @@ fun StopSearchScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = cardVerticalPad),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    border = resultCardBorder,
                     elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                 ) {
                     Column {
@@ -545,7 +585,7 @@ fun StopSearchScreen(
                                     savedSelectedStopId = group.stop1.stopId
                                     selectedStop = group.stop1
                                 }
-                                .padding(14.dp),
+                                .padding(cardPad),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -559,7 +599,7 @@ fun StopSearchScreen(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(stringResource(R.string.ui_5d32ff, group.stop1.stopCode), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                             }
-                            Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
 
                         if (group.stop2 != null) {
@@ -572,7 +612,7 @@ fun StopSearchScreen(
                                         savedSelectedStopId = group.stop2.stopId
                                         selectedStop = group.stop2
                                     }
-                                    .padding(14.dp),
+                                    .padding(cardPad),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -581,7 +621,7 @@ fun StopSearchScreen(
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(stringResource(R.string.ui_5d32ff, group.stop2.stopCode), color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
                                 }
-                                Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
+                                Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -595,10 +635,13 @@ fun StopSearchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                border = BorderStroke(
+                    width = if (highContrast) 1.5.dp else 1.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrast) 0.40f else 0.15f)
+                ),
                 elevation = CardDefaults.cardElevation(2.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stop.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
                         text = if (activePlatform != null) {
@@ -633,7 +676,11 @@ fun StopSearchScreen(
                                 }
                                 array.put(obj)
                                 prefs.edit().putString("stops", array.toString()).apply()
-                                android.widget.Toast.makeText(context, "התחנה נוספה לתחנות שלי!", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(R.string.stop_added_to_my_stops),
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
                             },
                             shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.weight(1f)
@@ -680,28 +727,36 @@ fun StopSearchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                border = cardBorder,
                 elevation = CardDefaults.cardElevation(2.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.ui_c20379), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = filterMode == "עכשיו",
-                            onClick = { filterMode = "עכשיו" },
+                            selected = filterMode == StopFilterMode.NOW,
+                            onClick = { filterMode = StopFilterMode.NOW },
                             label = { Text(stringResource(R.string.ui_62c60a)) },
                             shape = RoundedCornerShape(20.dp)
                         )
                         FilterChip(
-                            selected = filterMode == stringResource(R.string.ui_71958d),
+                            selected = filterMode == StopFilterMode.CUSTOM,
                             onClick = {
                                 DatePickerDialog(context, { _, y, m, d ->
                                     selectedDate = LocalDate.of(y, m + 1, d)
-                                    filterMode = "היום"
+                                    filterMode = StopFilterMode.CUSTOM
                                 }, selectedDate.year, selectedDate.monthValue - 1, selectedDate.dayOfMonth).show()
                             },
-                            label = { Text(if (filterMode == stringResource(R.string.ui_71958d)) "${selectedDate.dayOfMonth}/${selectedDate.monthValue}" else stringResource(R.string.ui_a92e9d)) },
+                            label = {
+                                Text(
+                                    if (filterMode == StopFilterMode.CUSTOM) {
+                                        "${selectedDate.dayOfMonth}/${selectedDate.monthValue}"
+                                    } else {
+                                        stringResource(R.string.ui_a92e9d)
+                                    }
+                                )
+                            },
                             shape = RoundedCornerShape(20.dp)
                         )
                         FilterChip(
@@ -709,7 +764,7 @@ fun StopSearchScreen(
                             onClick = {
                                 TimePickerDialog(context, { _, h, min ->
                                     selectedTime = LocalTime.of(h, min)
-                                    filterMode = "היום"
+                                    filterMode = StopFilterMode.CUSTOM
                                 }, selectedTime.hour, selectedTime.minute, true).show()
                             },
                             label = { Text("${selectedTime.format(timeFormatter)} ▾") },
@@ -747,19 +802,20 @@ fun StopSearchScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                border = cardBorder,
                 elevation = CardDefaults.cardElevation(2.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.ui_9a66c2), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
-                    if (lines.isEmpty()) {
+                    if (groupedLines.isEmpty()) {
                         Text(stringResource(R.string.ui_5be669), style = MaterialTheme.typography.bodySmall)
                     } else {
                         val normStopCity = OperatorTheme.normalizeHebrew(stopCity)
                         val cityHighlightColor = MaterialTheme.colorScheme.primary
 
-                        lines.forEach { line ->
+                        groupedLines.forEach { lineGroup ->
+                            val line = lineGroup.primaryLine
                             val normOrigCity = OperatorTheme.normalizeHebrew(line.originCity)
                             val normDestCity = OperatorTheme.normalizeHebrew(line.destinationCity)
                             val isUrbanLine = (line.originCity.isBlank() && line.destinationCity.isBlank()) ||
@@ -771,7 +827,20 @@ fun StopSearchScreen(
                             val showDestCity = !isUrbanLine && line.destinationCity.isNotBlank() &&
                                 (normStopCity.isBlank() || (!normDestCity.contains(normStopCity) && !normStopCity.contains(normDestCity)))
 
-                            val status = lineStatuses[line.routeId]
+                            val matchingStatuses = lineGroup.routeIds.mapNotNull { lineStatuses[it] }
+                            val status = if (matchingStatuses.isEmpty()) {
+                                null
+                            } else {
+                                TransitScheduleRepository.LineStopStatus(
+                                    isActiveToday = matchingStatuses.any { it.isActiveToday },
+                                    upcomingMinutes = matchingStatuses
+                                        .flatMap { it.upcomingMinutes }
+                                        .distinct()
+                                        .sorted()
+                                        .take(3),
+                                    isDropOffOnlyAtStop = matchingStatuses.all { it.isDropOffOnlyAtStop }
+                                )
+                            }
 
                             Card(
                                 modifier = Modifier
@@ -804,12 +873,16 @@ fun StopSearchScreen(
                                     }
 
                                     Column(modifier = Modifier.weight(1f)) {
+                                        val originPrefixText = stringResource(
+                                            R.string.stop_line_origin,
+                                            bidi(line.originName.ifBlank { line.name })
+                                        )
                                         val originAnnotated = buildAnnotatedString {
-                                            append("מוצא: ${line.originName.ifBlank { line.name }}")
+                                            append(originPrefixText)
                                             if (showOrigCity) {
                                                 append(" ")
                                                 withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = cityHighlightColor)) {
-                                                    append("(${line.originCity})")
+                                                    append("(${bidi(line.originCity)})")
                                                 }
                                             }
                                         }
@@ -821,12 +894,16 @@ fun StopSearchScreen(
                                         )
 
                                         if (line.destinationName.isNotBlank()) {
+                                            val destPrefixText = stringResource(
+                                                R.string.stop_line_dest,
+                                                bidi(line.destinationName)
+                                            )
                                             val destAnnotated = buildAnnotatedString {
-                                                append("יעד: ${line.destinationName}")
+                                                append(destPrefixText)
                                                 if (showDestCity) {
                                                     append(" ")
                                                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = cityHighlightColor)) {
-                                                        append("(${line.destinationCity})")
+                                                        append("(${bidi(line.destinationCity)})")
                                                     }
                                                 }
                                             }
@@ -851,7 +928,7 @@ fun StopSearchScreen(
                                             }
                                             status.isDropOffOnlyAtStop -> {
                                                 Text(
-                                                    text = "להורדה בלבד",
+                                                    text = stringResource(R.string.line_drop_off_only),
                                                     color = Color(0xFFC62828),
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.Bold
@@ -866,7 +943,10 @@ fun StopSearchScreen(
                                             }
                                             else -> {
                                                 Text(
-                                                    text = "בעוד " + status.upcomingMinutes.joinToString(" • ") + " דק'",
+                                                    text = stringResource(
+                                                        R.string.stop_line_in_minutes,
+                                                        status.upcomingMinutes.joinToString(" • ")
+                                                    ),
                                                     color = Color(0xFF2E7D32),
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.Bold
@@ -875,7 +955,7 @@ fun StopSearchScreen(
                                         }
                                     }
 
-                                    Text("←", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    Text(dirArrow, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -897,7 +977,7 @@ fun StopSearchScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth().height(220.dp),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    border = cardBorder
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         OfflineMapView(
