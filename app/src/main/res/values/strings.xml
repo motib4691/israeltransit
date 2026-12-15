@@ -435,5 +435,6 @@
         <item quantity="one">תחנה אחת</item>
         <item quantity="other">%1$d תחנות</item>
     </plurals>
-        
+
+    <string name="walking_arrived_at_destination">הגעת ליעד</string>
 </resources>
