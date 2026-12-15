@@ -233,4 +233,7 @@
     <string name="db_unsupported_older_version">גרסת מאגר הנתונים אינה נתמכת (נדרשת גרסה %1$d). יש להוריד קובץ נתונים מעודכן.</string>
     <string name="db_missing_required_table">חסרה טבלה חיונית: %1$s</string>
     <string name="db_invalid_routes_schedules">נתוני המסלולים ולוחות הזמנים במאגר אינם תקינים</string>
+    <string name="storage_internal">האחסון הפנימי</string>
+    <string name="storage_external_sd">כרטיס זיכרון חיצוני</string>
+    <string name="storage_location_unavailable">מיקום האחסון שנבחר אינו זמין</string>
 </resources>
