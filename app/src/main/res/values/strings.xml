@@ -523,4 +523,34 @@
         <item quantity="one">דקה אחת המתנה רצויה</item>
         <item quantity="other">%1$d דקות המתנה רצויה</item>
     </plurals>
+    <string name="day_sunday">יום ראשון</string>
+    <string name="day_monday">יום שני</string>
+    <string name="day_tuesday">יום שלישי</string>
+    <string name="day_wednesday">יום רביעי</string>
+    <string name="day_thursday">יום חמישי</string>
+    <string name="day_friday">יום שישי</string>
+    <string name="day_saturday">יום שבת</string>
+    <string name="common_tomorrow">מחר</string>
+    <string name="line_operator_dropdown_hint">מפעיל ▾</string>
+    <string name="line_from_to_format">מ- %1$s ← ל- %2$s</string>
+    <string name="line_drop_off_only">להורדה בלבד</string>
+    <string name="wait_in_one_hour">בעוד שעה</string>
+    <string name="wait_in_two_hours">בעוד שעתיים</string>
+    <string name="wait_in_hours">בעוד %1$d שעות</string>
+    <string name="wait_in_one_hour_and">בעוד שעה ו-%1$s</string>
+    <string name="wait_in_two_hours_and">בעוד שעתיים ו-%1$s</string>
+    <string name="wait_in_hours_and">בעוד %1$d שעות ו-%2$s</string>
+
+    <plurals name="wait_in_minutes">
+        <item quantity="one">בעוד דקה</item>
+        <item quantity="other">בעוד %1$d דקות</item>
+    </plurals>
+    <plurals name="common_minutes_count">
+        <item quantity="one">דקה</item>
+        <item quantity="other">%1$d דקות</item>
+    </plurals>
+    <string name="stop_added_to_my_stops">התחנה נוספה לתחנות שלי!</string>
+    <string name="stop_line_origin">מוצא: %1$s</string>
+    <string name="stop_line_dest">יעד: %1$s</string>
+    <string name="stop_line_in_minutes">בעוד %1$s דק\'</string>
 </resources>
