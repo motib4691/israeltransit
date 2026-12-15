@@ -437,4 +437,19 @@
     </plurals>
 
     <string name="walking_arrived_at_destination">הגעת ליעד</string>
+    <string name="walking_invalid_coordinates">קואורדינטות לא תקינות לחישוב הליכה</string>
+    <string name="walking_coordinates_out_of_range">קואורדינטות מחוץ לטווח התקין</string>
+    <string name="walking_dest_very_close">היעד נמצא ממש בסמוך לנקודת המוצא</string>
+    <string name="walking_turn_towards_compass">%1$s (לכיוון %2$s)</string>
+    <string name="walking_start_compass_onto_street">צא לדרך לכיוון %1$s אל %2$s</string>
+    <string name="walking_start_compass">צא לדרך לכיוון %1$s</string>
+    <string name="walking_instruction_onto_street">%1$s אל %2$s</string>
+    <string name="compass_north">צפונה</string>
+    <string name="compass_northeast">צפון-מזרחה</string>
+    <string name="compass_east">מזרחה</string>
+    <string name="compass_southeast">דרום-מזרחה</string>
+    <string name="compass_south">דרומה</string>
+    <string name="compass_southwest">דרום-מערבה</string>
+    <string name="compass_west">מערבה</string>
+    <string name="compass_northwest">צפון-מערבה</string>
 </resources>
