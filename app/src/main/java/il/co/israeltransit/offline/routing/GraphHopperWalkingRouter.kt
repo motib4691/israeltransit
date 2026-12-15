@@ -1,6 +1,9 @@
 package il.co.israeltransit.offline.routing
 
 import android.content.Context
+import il.co.israeltransit.offline.AppLanguage
+import il.co.israeltransit.offline.R
+import il.co.israeltransit.offline.TransitSettings
 import il.co.israeltransit.offline.maps.OfflineMapStorage
 import java.io.File
 import java.util.Locale
@@ -16,7 +19,8 @@ import kotlin.math.sqrt
  */
 class GraphHopperWalkingRouter(context: Context) {
 
-    private val mapStorage = OfflineMapStorage(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val mapStorage = OfflineMapStorage(appContext)
 
     companion object {
         private const val MAX_CACHE_ENTRIES = 300
@@ -56,13 +60,17 @@ class GraphHopperWalkingRouter(context: Context) {
         if (!fromLat.isFinite() || !fromLon.isFinite() ||
             !toLat.isFinite() || !toLon.isFinite()
         ) {
-            return WalkingRouteResult.InvalidInput("קואורדינטות לא תקינות לחישוב הליכה")
+            return WalkingRouteResult.InvalidInput(
+                appContext.getString(R.string.walking_invalid_coordinates)
+            )
         }
 
         if (fromLat !in -90.0..90.0 || toLat !in -90.0..90.0 ||
             fromLon !in -180.0..180.0 || toLon !in -180.0..180.0
         ) {
-            return WalkingRouteResult.InvalidInput("קואורדינטות מחוץ לטווח התקין")
+            return WalkingRouteResult.InvalidInput(
+                appContext.getString(R.string.walking_coordinates_out_of_range)
+            )
         }
 
         val directAirDist = haversineMeters(fromLat, fromLon, toLat, toLon)
@@ -72,7 +80,11 @@ class GraphHopperWalkingRouter(context: Context) {
                     nodeIds = emptyList(),
                     points = listOf(WalkingPoint(fromLat, fromLon), WalkingPoint(toLat, toLon)),
                     instructions = listOf(
-                        WalkingInstruction("היעד נמצא ממש בסמוך לנקודת המוצא", directAirDist, null)
+                        WalkingInstruction(
+                            appContext.getString(R.string.walking_dest_very_close),
+                            directAirDist,
+                            null
+                        )
                     ),
                     distanceMeters = directAirDist,
                     estimatedSeconds = 5
@@ -89,7 +101,8 @@ class GraphHopperWalkingRouter(context: Context) {
         val propsFile = File(resolvedDir, "properties")
         val stamp = "${resolvedDir.absolutePath}|${if (propsFile.isFile) propsFile.lastModified() else resolvedDir.lastModified()}"
 
-        val cacheKey = cacheKeyFor(fromLat, fromLon, toLat, toLon)
+        val appLang = TransitSettings(appContext).appLanguage
+        val cacheKey = cacheKeyFor(appLang.name, fromLat, fromLon, toLat, toLon)
         synchronized(cacheLock) {
             if (routeCacheGraphStamp != stamp) {
                 routeCacheGraphStamp = stamp
@@ -100,6 +113,7 @@ class GraphHopperWalkingRouter(context: Context) {
         }
 
         val rawResult = engine.route(
+            context = appContext,
             rootDir = rootDir,
             fromLat = fromLat,
             fromLon = fromLon,
@@ -110,7 +124,7 @@ class GraphHopperWalkingRouter(context: Context) {
 
         val finalResult = when (rawResult) {
             is WalkingRouteResult.Success -> {
-                WalkingRouteResult.Success(enrichRouteInstructions(rawResult.route))
+                WalkingRouteResult.Success(enrichRouteInstructions(rawResult.route, appLang))
             }
             else -> rawResult
         }
@@ -125,12 +139,19 @@ class GraphHopperWalkingRouter(context: Context) {
         return finalResult
     }
 
-    private fun enrichRouteInstructions(route: WalkingRoute): WalkingRoute {
+    private fun enrichRouteInstructions(
+        route: WalkingRoute,
+        appLang: AppLanguage
+    ): WalkingRoute {
         val initialCompassDir = resolveInitialDirectionText(route.points)
         val enriched = ArrayList<WalkingInstruction>(route.instructions.size)
 
         route.instructions.forEachIndexed { idx, inst ->
-            val translated = translateFallbackEnglish(inst.text)
+            val translated = if (appLang == AppLanguage.HEBREW) {
+                translateFallbackEnglish(inst.text)
+            } else {
+                inst.text.trim()
+            }
             val streetName = inst.streetName
 
             val baseText = when {
@@ -138,23 +159,41 @@ class GraphHopperWalkingRouter(context: Context) {
                     val hasTurn = translated.contains("ימינה") ||
                         translated.contains("שמאלה") ||
                         translated.contains("כיכר") ||
-                        translated.contains("מעגל")
+                        translated.contains("מעגל") ||
+                        translated.contains("right", ignoreCase = true) ||
+                        translated.contains("left", ignoreCase = true) ||
+                        translated.contains("roundabout", ignoreCase = true)
                     when {
-                        hasTurn -> "$translated (לכיוון $initialCompassDir)"
-                        streetName != null -> "צא לדרך לכיוון $initialCompassDir אל $streetName"
-                        else -> "צא לדרך לכיוון $initialCompassDir"
+                        hasTurn -> appContext.getString(
+                            R.string.walking_turn_towards_compass,
+                            translated,
+                            initialCompassDir
+                        )
+                        streetName != null -> appContext.getString(
+                            R.string.walking_start_compass_onto_street,
+                            initialCompassDir,
+                            streetName
+                        )
+                        else -> appContext.getString(
+                            R.string.walking_start_compass,
+                            initialCompassDir
+                        )
                     }
                 }
                 else -> translated
             }
 
+            val isDestination = baseText.contains("יעד") ||
+                baseText.contains("הגעת") ||
+                baseText.contains("arrive", ignoreCase = true) ||
+                baseText.contains("destination", ignoreCase = true)
+
             val finalText = if (
                 streetName != null &&
-                !baseText.contains("יעד") &&
-                !baseText.contains("הגעת") &&
+                !isDestination &&
                 !baseText.contains(streetName)
             ) {
-                "$baseText אל $streetName"
+                appContext.getString(R.string.walking_instruction_onto_street, baseText, streetName)
             } else {
                 baseText
             }
@@ -186,16 +225,17 @@ class GraphHopperWalkingRouter(context: Context) {
 
     private fun compassDirectionHebrew(bearingDegrees: Double): String {
         val sector = (((bearingDegrees % 360.0) + 360.0) % 360.0 + 22.5).toInt() / 45 % 8
-        return when (sector) {
-            0 -> "צפונה"
-            1 -> "צפון-מזרחה"
-            2 -> "מזרחה"
-            3 -> "דרום-מזרחה"
-            4 -> "דרומה"
-            5 -> "דרום-מערבה"
-            6 -> "מערבה"
-            else -> "צפון-מערבה"
+        val resId = when (sector) {
+            0 -> R.string.compass_north
+            1 -> R.string.compass_northeast
+            2 -> R.string.compass_east
+            3 -> R.string.compass_southeast
+            4 -> R.string.compass_south
+            5 -> R.string.compass_southwest
+            6 -> R.string.compass_west
+            else -> R.string.compass_northwest
         }
+        return appContext.getString(resId)
     }
 
     private fun resolveInitialDirectionText(points: List<WalkingPoint>): String? {
@@ -250,7 +290,13 @@ class GraphHopperWalkingRouter(context: Context) {
         return out
     }
 
-    private fun cacheKeyFor(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double): String {
-        return String.format(Locale.US, "%.5f,%.5f>%.5f,%.5f", fromLat, fromLon, toLat, toLon)
+    private fun cacheKeyFor(
+        langKey: String,
+        fromLat: Double,
+        fromLon: Double,
+        toLat: Double,
+        toLon: Double
+    ): String {
+        return String.format(Locale.US, "%s:%.5f,%.5f>%.5f,%.5f", langKey, fromLat, fromLon, toLat, toLon)
     }
 }
