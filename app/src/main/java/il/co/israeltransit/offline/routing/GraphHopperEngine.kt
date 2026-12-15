@@ -1,6 +1,7 @@
 // app/src/main/java/il/co/israeltransit/offline/routing/GraphHopperEngine.kt
 package il.co.israeltransit.offline.routing
 
+import android.content.Context
 import com.graphhopper.GHRequest
 import com.graphhopper.GraphHopper
 import com.graphhopper.config.CHProfile
@@ -18,6 +19,9 @@ import com.graphhopper.util.CustomModel
 import com.graphhopper.util.Instruction
 import com.graphhopper.util.PMap
 import com.graphhopper.util.Parameters
+import il.co.israeltransit.offline.AppLanguage
+import il.co.israeltransit.offline.R
+import il.co.israeltransit.offline.TransitSettings
 import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
@@ -113,6 +117,7 @@ internal class GraphHopperEngine {
     }
 
     fun route(
+        context: Context,
         rootDir: File,
         fromLat: Double,
         fromLon: Double,
@@ -126,10 +131,15 @@ internal class GraphHopperEngine {
         val activeHopper = hopper ?: return WalkingRouteResult.NoRoute
 
         return try {
-            val hebrewLocale = Locale.forLanguageTag("he")
+            val appLang = TransitSettings(context).appLanguage
+            val activeLocale = if (appLang == AppLanguage.ENGLISH) {
+                Locale.ENGLISH
+            } else {
+                Locale.forLanguageTag("he")
+            }
             val request = GHRequest(fromLat, fromLon, toLat, toLon).apply {
                 profile = activeProfile
-                locale = hebrewLocale
+                locale = activeLocale
                 putHint(Parameters.Routing.MAX_VISITED_NODES, maxVisitedNodes)
             }
 
@@ -137,7 +147,7 @@ internal class GraphHopperEngine {
             if (response.hasErrors()) {
                 val fallbackReq = GHRequest(fromLat, fromLon, toLat, toLon).apply {
                     profile = activeProfile
-                    locale = hebrewLocale
+                    locale = activeLocale
                     putHint(Parameters.Routing.MAX_VISITED_NODES, maxVisitedNodes)
                     putHint(Parameters.CH.DISABLE, true)
                 }
@@ -159,13 +169,17 @@ internal class GraphHopperEngine {
                 points.add(WalkingPoint(pts.getLat(i), pts.getLon(i)))
             }
 
-            val translation = activeHopper.translationMap.getWithFallBack(hebrewLocale)
+            val translation = activeHopper.translationMap.getWithFallBack(activeLocale)
             val instructions = ArrayList<WalkingInstruction>()
             for (inst in bestPath.instructions) {
                 val desc = inst.getTurnDescription(translation)?.trim().orEmpty()
                 val street = inst.name?.trim()?.takeIf { it.isNotEmpty() }
                 if (desc.isNotEmpty() || inst.sign == Instruction.FINISH) {
-                    val text = if (inst.sign == Instruction.FINISH && desc.isEmpty()) "הגעת ליעד" else desc
+                    val text = if (inst.sign == Instruction.FINISH && desc.isEmpty()) {
+                        context.getString(R.string.walking_arrived_at_destination)
+                    } else {
+                        desc
+                    }
                     instructions.add(
                         WalkingInstruction(
                             text = text,
