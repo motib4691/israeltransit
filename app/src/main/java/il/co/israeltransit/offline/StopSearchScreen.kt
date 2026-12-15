@@ -234,7 +234,7 @@ fun StopSearchScreen(
     var lineStatuses by remember { mutableStateOf<Map<String, TransitScheduleRepository.LineStopStatus>>(emptyMap()) }
     var departuresLimit by remember { mutableIntStateOf(10) }
 
-    var filterMode by remember { mutableStateOf("עכשיו") }
+    var filterMode by remember { mutableStateOf(stringResource(R.string.ui_62c60a)) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var selectedTime by remember { mutableStateOf(LocalTime.now()) }
 
@@ -688,8 +688,8 @@ fun StopSearchScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = filterMode == "עכשיו",
-                            onClick = { filterMode = "עכשיו" },
+                            selected = filterMode == stringResource(R.string.ui_62c60a),
+                            onClick = { filterMode = stringResource(R.string.ui_62c60a) },
                             label = { Text(stringResource(R.string.ui_62c60a)) },
                             shape = RoundedCornerShape(20.dp)
                         )

@@ -540,7 +540,7 @@ private fun WalkTimelineSection(
                         color = walkGreen.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = "$walkMinutes דק' · $distanceMeters מ'",
+                            text = stringResource(R.string.ui_5f6e8d, walkMinutes, distanceMeters),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = walkGreen,
@@ -573,7 +573,7 @@ private fun WalkTimelineSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "הוראות הליכה",
+                                text = stringResource(R.string.ui_66d4d8),
                                 fontSize = 12.sp,
                                 color = walkGreen,
                                 fontWeight = FontWeight.Bold,
@@ -581,7 +581,7 @@ private fun WalkTimelineSection(
                                 softWrap = false
                             )
                             Text(
-                                text = if (expanded) "הסתר הוראות ▲" else "הצג הוראות ▼",
+                                text = if (expanded) stringResource(R.string.ui_5e7f44) else stringResource(R.string.ui_4af46e),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = walkGreen,

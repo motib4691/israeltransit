@@ -64,9 +64,9 @@ fun DepartureDateTimePicker(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val options = listOf(
-                    RouteTimeMode.NOW to "עכשיו",
-                    RouteTimeMode.DEPART_AT to "שעת יציאה",
-                    RouteTimeMode.ARRIVE_BY to "שעת הגעה"
+                    RouteTimeMode.NOW to stringResource(R.string.ui_62c60a),
+                    RouteTimeMode.DEPART_AT to stringResource(R.string.ui_0f2662),
+                    RouteTimeMode.ARRIVE_BY to stringResource(R.string.ui_9a0c7a)
                 )
 
                 options.forEachIndexed { index, (itemMode, label) ->
@@ -116,9 +116,9 @@ fun DepartureDateTimePicker(
         }
 
         val prefixLabel = if (mode == RouteTimeMode.ARRIVE_BY) {
-            "מועד הגעה"
+            stringResource(R.string.ui_0f27d0)
         } else {
-            "מועד יציאה"
+            stringResource(R.string.ui_7bf5fc)
         }
 
         Text(

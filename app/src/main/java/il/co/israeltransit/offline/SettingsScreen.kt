@@ -844,15 +844,15 @@ fun SettingsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                 Text(
-                    text = "מקסימום זמן המתנה בהחלפה (אופציונלי):",
+                    text = stringResource(R.string.ui_f43594),
                     fontWeight = FontWeight.Medium
                 )
 
                 Text(
                     text = if (maxTransferWaitMinutes <= 0)
-                        "כבוי (ללא הגבלת מקסימום)"
+                        stringResource(R.string.ui_ff80a9)
                     else
-                        "עד $maxTransferWaitMinutes דקות המתנה",
+                        stringResource(R.string.ui_dda155, maxTransferWaitMinutes),
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (maxTransferWaitMinutes <= 0) MaterialTheme.colorScheme.outline
                     else MaterialTheme.colorScheme.secondary,
@@ -881,10 +881,10 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("כבוי", style = MaterialTheme.typography.bodySmall)
-                    Text("30 דק'", style = MaterialTheme.typography.bodySmall)
-                    Text("60 דק'", style = MaterialTheme.typography.bodySmall)
-                    Text("90 דק'", style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.ui_67d0cd), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.ui_44d5d6), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.ui_49b5bc), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.ui_456123), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -902,14 +902,14 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "אזור מגורים",
+                    text = stringResource(R.string.ui_b21096),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
 
                 Text(
-                    text = "בחירת עיר מגורים מקדמת את התחנות, הרחובות והקווים מהעיר שלך לראש רשימת תוצאות החיפוש, מבלי להסתיר אף תוצאה אחרת.",
+                    text = stringResource(R.string.ui_579255),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -928,12 +928,12 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "עיר מגורים נוכחית:",
+                                text = stringResource(R.string.ui_ac72b6),
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = homeCity.ifBlank { "לא נבחרה עיר מגורים" },
+                                text = homeCity.ifBlank { stringResource(R.string.ui_7da512) },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.5.sp,
                                 color = if (homeCity.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
@@ -948,7 +948,7 @@ fun SettingsScreen(
                                     onSettingsChanged()
                                 }
                             ) {
-                                Text("נקה", fontSize = 12.sp)
+                                Text(stringResource(R.string.ui_732779), fontSize = 12.sp)
                             }
                         }
                     }
@@ -962,7 +962,7 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (homeCity.isBlank()) "בחר עיר מגורים" else "שנה עיר מגורים")
+                    Text(if (homeCity.isBlank()) stringResource(R.string.ui_30f5f0) else stringResource(R.string.ui_dc6b6d))
                 }
             }
         }
@@ -980,7 +980,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "התראות בנסיעה",
+                    text = stringResource(R.string.ui_9f819d),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -993,12 +993,12 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "התראה לפני תחנת ירידה",
+                            text = stringResource(R.string.ui_eb46df),
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "מתריע בקרבת תחנת היעד (במכשירים הכוללים רכיב מיקום GPS פעיל)",
+                            text = stringResource(R.string.ui_45087b),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1019,7 +1019,7 @@ fun SettingsScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                         Text(
-                            text = "סוג ההתראה:",
+                            text = stringResource(R.string.ui_491bca),
                             fontWeight = FontWeight.Medium,
                             fontSize = 13.sp
                         )
@@ -1037,7 +1037,7 @@ fun SettingsScreen(
                         AnimatedVisibility(visible = alightAlertType != AlightAlertType.VIBRATE) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "צליל התראה נבחר: $alightRingtoneTitle",
+                                    text = stringResource(R.string.ui_726c0a, alightRingtoneTitle),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -1058,13 +1058,13 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("🔔 בחירת צליל התראה מהמכשיר", fontSize = 12.5.sp)
+                                    Text(stringResource(R.string.ui_4ef391), fontSize = 12.5.sp)
                                 }
                             }
                         }
 
                         Text(
-                            text = "הערה: ההעדפות נשמרות כאן. הפעלת המעקב והתראה בזמן נסיעה תתווסף בשלב הפיתוח הבא.",
+                            text = stringResource(R.string.ui_d3fbe1),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.outline
                         )
@@ -1161,7 +1161,7 @@ fun SettingsScreen(
 
                 // צבע רקע כללי של האפליקציה (מחוץ לכרטיסיות)
                 Text(
-                    text = "צבע רקע של האפליקציה (מחוץ לחלוניות):",
+                    text = stringResource(R.string.ui_31e9e9),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
@@ -1221,7 +1221,7 @@ fun SettingsScreen(
 
                 // בחירת גודל טקסט (ברירת מחדל = גודל המכשיר)
                 Text(
-                    text = "גודל טקסט",
+                    text = stringResource(R.string.ui_9e3401),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
@@ -1239,7 +1239,7 @@ fun SettingsScreen(
 
                 // צפיפות תצוגה
                 Text(
-                    text = "צפיפות תצוגה בכרטיסיות",
+                    text = stringResource(R.string.ui_4f490b),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
@@ -1262,12 +1262,12 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "מצב ניגודיות גבוהה",
+                            text = stringResource(R.string.ui_a54d53),
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "מחדד מסגרות וניגודיות לקריאה נוחה באור יום חזק",
+                            text = stringResource(R.string.ui_4f8da6),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
