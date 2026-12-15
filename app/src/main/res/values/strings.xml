@@ -553,4 +553,54 @@
     <string name="stop_line_origin">מוצא: %1$s</string>
     <string name="stop_line_dest">יעד: %1$s</string>
     <string name="stop_line_in_minutes">בעוד %1$s דק\'</string>
+    <string name="common_train">רכבת</string>
+    <string name="walk_exit_straight">המשך ישר (עם כיוון הנסיעה)</string>
+    <string name="walk_exit_right">פנה ימינה ביציאה מהתחנה</string>
+    <string name="walk_exit_left">פנה שמאלה ביציאה מהתחנה</string>
+    <string name="walk_exit_turn_around">פנה לאחור (נגד כיוון הנסיעה)</string>
+    <string name="walk_exit_onto_street"> אל %1$s</string>
+    <string name="walk_exit_with_compass">%1$s (%2$s)%3$s</string>
+    <string name="walk_start_compass_to_dest">צא לכיוון %1$s לעבר היעד</string>
+    <string name="journey_walk_minutes_meters">%1$d דק\' · %2$d מ\'</string>
+    <string name="journey_walk_instructions_title">הוראות הליכה</string>
+    <string name="journey_hide_instructions">הסתר הוראות ▲</string>
+    <string name="journey_show_instructions">הצג הוראות ▼</string>
+    <string name="journey_distance_meters_paren"> (%1$d מ\')</string>
+    <string name="journey_walk_only_label">הליכה רגלית בלבד</string>
+    <string name="journey_direct_route_label">מסלול ישיר</string>
+    <string name="journey_summary_buses_and_walk">%1$s, הליכה %2$s</string>
+    <string name="journey_walk_only_duration">הליכה רגלית (%1$d דק\')</string>
+    <string name="journey_clipboard_header">פירוט מסלול נסיעה:</string>
+    <string name="journey_clipboard_times">יציאה: %1$s | הגעה: %2$s (%3$d דק\')</string>
+    <string name="journey_walk_only_to_dest">הליכה רגלית ליעד</string>
+    <string name="journey_walk_to_stop">הליכה לתחנה</string>
+    <string name="journey_clipboard_walk_span">%1$s: מ-%2$s ל-%3$s (כ-%4$d מ\', %5$d דק\')</string>
+    <string name="journey_clipboard_board">   עליה: %1$s בשעה %2$s</string>
+    <string name="journey_clipboard_alight">   ירידה: %1$s בשעה %2$s</string>
+    <string name="journey_clipboard_transfer_walk">   הליכה להחלפה (%1$d מ\'):</string>
+    <string name="journey_clipboard_final_walk">הליכה מסכמת ליעד: כ-%1$d מ\' (%2$d דק\') מ-%3$s ל-%4$s</string>
+    <string name="journey_copied_toast">סיכום הנסיעה הועתק ללוח!</string>
+    <string name="journey_from_to_inline">מ-%1$s ל-%2$s</string>
+    <string name="journey_from_prefix">מ-%1$s</string>
+    <string name="journey_to_prefix">ל-%1$s</string>
+    <string name="journey_hide_stops">הסתר תחנות ▲</string>
+    <string name="journey_show_stops">תחנות ביניים ▼</string>
+    <string name="journey_no_intermediate_stops">לא זמינה רשימת תחנות ביניים לנסיעה זו</string>
+    <string name="journey_transfer_same_stop_wait">המתנה להחלפה לקו %1$s באותה תחנה · %2$d דק\'</string>
+    <string name="journey_transfer_walk_title">הליכה להחלפה לקו %1$s (המתנה %2$d דק\')</string>
+    <string name="journey_final_walk_title">הליכה מסכמת ליעד</string>
+    <string name="journey_arrive_at_dest">הגעה ל-%1$s</string>
+
+    <plurals name="journey_buses_count">
+        <item quantity="one">אוטובוס אחד</item>
+        <item quantity="other">%1$d אוטובוסים</item>
+    </plurals>
+    <plurals name="journey_walk_minutes_word">
+        <item quantity="one">דקה אחת</item>
+        <item quantity="other">%1$d דקות</item>
+    </plurals>
+    <plurals name="journey_ride_minutes">
+        <item quantity="one">נסיעה של דקה</item>
+        <item quantity="other">נסיעה של %1$d דק\'</item>
+    </plurals>
 </resources>
