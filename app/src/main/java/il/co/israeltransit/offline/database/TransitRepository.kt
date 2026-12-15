@@ -3,6 +3,7 @@ package il.co.israeltransit.offline.database
 
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.ui.OperatorTheme
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -12,6 +13,7 @@ import kotlin.math.sqrt
 class TransitRepository(
     private val databaseProvider: TransitDatabase
 ) {
+    private val appContext = databaseProvider.context
 
     enum class StopTransportKind {
         BUS,
@@ -36,6 +38,12 @@ class TransitRepository(
         val lineAlternative: String = "",
         val activeWindow: String = "",
         val isPrimaryAlt: Boolean = true
+    )
+
+    data class StopTransitLineGroup(
+        val primaryLine: TransitLine,
+        val routeIds: List<String>,
+        val alternativesCount: Int
     )
 
     data class GroupedTransitLine(
@@ -1436,12 +1444,26 @@ class TransitRepository(
                 val totalExtras = item.extraVariantsCount + itemFoldedMinor
                 val windowNote = item.forwardLine.activeWindow
                 val label = when {
-                    item.isCircular && showAlternativeNumbers -> "חלופה ${idx + 1} • קו סיבובי"
-                    item.isCircular -> "קו סיבובי"
-                    showAlternativeNumbers && windowNote.isNotBlank() -> "חלופה ${idx + 1} ($windowNote)"
-                    showAlternativeNumbers -> "חלופה ${idx + 1}"
-                    itemFoldedMinor > 0 -> "+$itemFoldedMinor חלופות זמנים"
-                    totalExtras > 0 -> "+$totalExtras מסלולים"
+                    item.isCircular && showAlternativeNumbers ->
+                        appContext.getString(R.string.line_alt_circular_numbered, idx + 1)
+                    item.isCircular ->
+                        appContext.getString(R.string.line_circular)
+                    showAlternativeNumbers && windowNote.isNotBlank() ->
+                        appContext.getString(R.string.line_alt_numbered_with_window, idx + 1, windowNote)
+                    showAlternativeNumbers ->
+                        appContext.getString(R.string.line_alt_numbered, idx + 1)
+                    itemFoldedMinor > 0 ->
+                        appContext.resources.getQuantityString(
+                            R.plurals.line_extra_time_variants,
+                            itemFoldedMinor,
+                            itemFoldedMinor
+                        )
+                    totalExtras > 0 ->
+                        appContext.resources.getQuantityString(
+                            R.plurals.line_extra_routes,
+                            totalExtras,
+                            totalExtras
+                        )
                     else -> ""
                 }
                 result.add(
@@ -1576,7 +1598,7 @@ class TransitRepository(
                 alternatives = listOf(
                     LineAlternativeOption(
                         index = 0,
-                        label = "חלופה 1",
+                        label = appContext.getString(R.string.line_alt_numbered, 1),
                         primaryLine = currentLine,
                         routeIds = listOf(currentLine.routeId),
                         oppositeRouteIds = emptyList(),
@@ -1634,8 +1656,13 @@ class TransitRepository(
             dest: String,
             activeWindow: String
         ): String {
+            val stopsCountText = appContext.resources.getQuantityString(
+                R.plurals.line_stops_count,
+                myStops.size,
+                myStops.size
+            )
             if (otherStopsList.isEmpty()) {
-                return if (activeWindow.isNotBlank()) "$activeWindow • ${myStops.size} תחנות" else "${myStops.size} תחנות"
+                return if (activeWindow.isNotBlank()) "$activeWindow • $stopsCountText" else stopsCountText
             }
             val allOtherStops = otherStopsList.flatten().toSet()
             val uniqueToMe = myStops.filter { it !in allOtherStops }
@@ -1647,25 +1674,25 @@ class TransitRepository(
                 }
                 if (orig.isNotBlank() && dest.isNotBlank()) {
                     if (isNotEmpty()) append(" • ")
-                    append("$orig ← $dest")
+                    append(appContext.getString(R.string.line_origin_to_dest_arrow, orig, dest))
                 }
                 if (uniqueToMe.isNotEmpty()) {
                     if (isNotEmpty()) append(" • ")
-                    append("עובר ב: ${uniqueToMe.take(2).joinToString(", ")}")
+                    append(appContext.getString(R.string.line_diff_passes_via, uniqueToMe.take(2).joinToString(", ")))
                 } else if (commonToOthers.isNotEmpty()) {
                     if (isNotEmpty()) append(" • ")
-                    append("ללא: ${commonToOthers.take(2).joinToString(", ")}")
+                    append(appContext.getString(R.string.line_diff_without, commonToOthers.take(2).joinToString(", ")))
                 } else if (activeWindow.isBlank()) {
                     val altDesc = resolvedAlternativeCode(myLine)
-                    append(" • אותם מוצא ויעד")
+                    append(appContext.getString(R.string.line_diff_same_endpoints_prefix))
                     if (altDesc.isNotBlank() && altDesc != "#") {
-                        append(" (חלופה $altDesc — שונה בזמנים/לו\"ז)")
+                        append(appContext.getString(R.string.line_diff_alt_schedule_diff, altDesc))
                     } else {
-                        append(" (שונה בזמנים/ימי פעילות)")
+                        append(appContext.getString(R.string.line_diff_schedule_diff))
                     }
                 }
                 if (isNotEmpty()) append(" ")
-                append("(${myStops.size} תחנות)")
+                append("($stopsCountText)")
             }
         }
 
@@ -1692,14 +1719,17 @@ class TransitRepository(
                 distinctDestsCount > 1 && pLine.destinationName.isNotBlank() ->
                     pLine.destinationName.substringBefore("/").trim()
                 distinctOrigsCount > 1 && pLine.originName.isNotBlank() ->
-                    "מ-${pLine.originName.substringBefore("/").trim()}"
+                    appContext.getString(
+                        R.string.line_from_origin_short,
+                        pLine.originName.substringBefore("/").trim()
+                    )
                 pLine.activeWindow.isNotBlank() -> pLine.activeWindow
                 else -> ""
             }
 
             LineAlternativeOption(
                 index = pairIdx,
-                label = "חלופה ${listIdx + 1}",
+                label = appContext.getString(R.string.line_alt_numbered, listIdx + 1),
                 primaryLine = pLine,
                 routeIds = bundle.routeIds,
                 oppositeRouteIds = oppBundle?.routeIds ?: emptyList(),
@@ -1724,23 +1754,40 @@ class TransitRepository(
                 val unique = myStops.filter { it !in allOtherSet }
                 val omitted = others.firstOrNull()?.filter { it !in myStops.toSet() }.orEmpty()
                 val win = subLine?.activeWindow.orEmpty()
+                val stopsCountText = appContext.resources.getQuantityString(
+                    R.plurals.line_stops_count,
+                    myStops.size,
+                    myStops.size
+                )
 
                 val diff = when {
                     unique.isNotEmpty() -> {
                         val prefix = if (win.isNotBlank()) "$win • " else ""
-                        "${prefix}דרך ${unique.take(2).joinToString(", ")} (${myStops.size} תחנות)"
+                        prefix + appContext.getString(
+                            R.string.line_subvariant_via_stops,
+                            unique.take(2).joinToString(", "),
+                            stopsCountText
+                        )
                     }
                     omitted.isNotEmpty() -> {
                         val prefix = if (win.isNotBlank()) "$win • " else ""
-                        "${prefix}מדלג על ${omitted.take(2).joinToString(", ")} (${myStops.size} תחנות)"
+                        prefix + appContext.getString(
+                            R.string.line_subvariant_skips_stops,
+                            omitted.take(2).joinToString(", "),
+                            stopsCountText
+                        )
                     }
-                    win.isNotBlank() -> "$win (${myStops.size} תחנות)"
-                    else -> "אותן תחנות — שונה בלו\"ז/שעות (${myStops.size} תחנות)"
+                    win.isNotBlank() -> "$win ($stopsCountText)"
+                    else -> appContext.getString(R.string.line_subvariant_same_stops_diff_time, stopsCountText)
                 }
 
                 SubVariantInfo(
                     routeId = subId,
-                    label = if (win.isNotBlank()) "מסלול ${idx + 1} ($win)" else "מסלול ${idx + 1}",
+                    label = if (win.isNotBlank()) {
+                        appContext.getString(R.string.line_subvariant_label_with_window, idx + 1, win)
+                    } else {
+                        appContext.getString(R.string.line_subvariant_label, idx + 1)
+                    },
                     stopCount = myStops.size,
                     differenceSummary = diff,
                     activeWindow = win
@@ -1987,7 +2034,7 @@ class TransitRepository(
             if (stop.parentStation.isBlank()) score -= 50
 
             if (preferredCity.isNotBlank() && stop.city.isNotEmpty() && citiesMatch(stop.city, preferredCity)) {
-                score -= 650
+                score -= 700
             }
             return score
         }
@@ -2046,9 +2093,9 @@ class TransitRepository(
                         val platformCode = pCodeCol.ifBlank { pFromDesc }.ifBlank { pFromName }
 
                         val label = when {
-                            platformCode.isNotBlank() -> "רציף $platformCode"
+                            platformCode.isNotBlank() -> appContext.getString(R.string.stop_platform_label, platformCode)
                             sName.isNotBlank() -> sName
-                            else -> "רציף ($sCode)"
+                            else -> appContext.getString(R.string.stop_platform_label_code, sCode)
                         }
 
                         add(
@@ -2721,5 +2768,51 @@ class TransitRepository(
         } finally {
             db.close()
         }
+    }
+
+    fun getGroupedLinesForStop(
+        stopId: String,
+        limit: Int = 100
+    ): List<StopTransitLineGroup> {
+        val rawLines = getLinesForStop(stopId, maxOf(limit * 4, 400))
+        if (rawLines.isEmpty()) return emptyList()
+
+        val groupedMap = linkedMapOf<String, MutableList<TransitLine>>()
+        for (line in rawLines) {
+            val lineRef = line.officeLineId.ifBlank {
+                line.routeDesc.split("-", "–").getOrNull(0)?.trim().orEmpty()
+            }
+            val dirCode = resolvedDirectionCode(line)
+            val key = if (lineRef.isNotEmpty()) {
+                val dirKey = dirCode.ifBlank { normalizeTerminalName(line.destinationName) }
+                "${line.agencyId}_${line.lineNumber}_${lineRef}_$dirKey"
+            } else {
+                "${line.agencyId}_${line.lineNumber}_${normalizeTerminalName(line.originName)}_${normalizeTerminalName(line.destinationName)}"
+            }
+            groupedMap.getOrPut(key) { mutableListOf() }.add(line)
+        }
+
+        return groupedMap.values.map { group ->
+            val sorted = group.sortedWith(
+                compareBy<TransitLine> { alternativeSortKey(it).first }
+                    .thenBy { alternativeSortKey(it).second }
+                    .thenBy { alternativeSortKey(it).third }
+            )
+            val primary = sorted.first()
+            val routeIds = sorted.map { it.routeId }.distinct()
+            StopTransitLineGroup(
+                primaryLine = primary,
+                routeIds = routeIds,
+                alternativesCount = routeIds.size
+            )
+        }.sortedWith(
+            compareBy<StopTransitLineGroup> { item ->
+                val line = item.primaryLine
+                val isUrban = line.originCity.isNotBlank() && line.destinationCity.isNotBlank() &&
+                    citiesMatch(line.originCity, line.destinationCity)
+                if (isUrban) 0 else 1
+            }.thenBy { it.primaryLine.lineNumber.toIntOrNull() ?: Int.MAX_VALUE }
+                .thenBy { it.primaryLine.lineNumber }
+        ).take(limit)
     }
 }
