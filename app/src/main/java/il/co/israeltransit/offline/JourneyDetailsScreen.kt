@@ -1,5 +1,6 @@
 package il.co.israeltransit.offline
 
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -26,10 +27,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.database.TransitRepository
@@ -63,6 +67,7 @@ import org.maplibre.geojson.Point
 import java.io.File
 import java.time.Duration
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -319,18 +324,19 @@ private fun bearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Doubl
     return (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
 }
 
-private fun compassTextHebrew(bearing: Double): String {
+private fun compassTextLocalized(context: Context, bearing: Double): String {
     val sector = (((bearing % 360.0) + 360.0) % 360.0 + 22.5).toInt() / 45 % 8
-    return when (sector) {
-        0 -> "צפונה"
-        1 -> "צפון-מזרחה"
-        2 -> "מזרחה"
-        3 -> "דרום-מזרחה"
-        4 -> "דרומה"
-        5 -> "דרום-מערבה"
-        6 -> "מערבה"
-        else -> "צפון-מערבה"
+    val resId = when (sector) {
+        0 -> R.string.compass_north
+        1 -> R.string.compass_northeast
+        2 -> R.string.compass_east
+        3 -> R.string.compass_southeast
+        4 -> R.string.compass_south
+        5 -> R.string.compass_southwest
+        6 -> R.string.compass_west
+        else -> R.string.compass_northwest
     }
+    return context.getString(resId)
 }
 
 private fun computeArrivalHeadingDegrees(points: List<Pair<Double, Double>>): Double? {
@@ -362,6 +368,7 @@ private fun computeWalkStartHeadingDegrees(route: WalkingRoute): Double? {
 }
 
 private fun buildExitDirectionInstruction(
+    context: Context,
     route: WalkingRoute?,
     busArrivalHeading: Double?,
     fromLat: Double?,
@@ -377,19 +384,23 @@ private fun buildExitDirectionInstruction(
         } else null
 
     walkHeading ?: return null
-    val compass = compassTextHebrew(walkHeading)
+    val compass = compassTextLocalized(context, walkHeading)
 
     if (isExitingTransit && busArrivalHeading != null) {
         val diff = ((walkHeading - busArrivalHeading + 540.0) % 360.0) - 180.0
-        val relativeTurn = when {
-            diff in -40.0..40.0 -> "המשך ישר (עם כיוון הנסיעה)"
-            diff in 40.0..140.0 -> "פנה ימינה ביציאה מהתחנה"
-            diff in -140.0..-40.0 -> "פנה שמאלה ביציאה מהתחנה"
-            else -> "פנה לאחור (נגד כיוון הנסיעה)"
-        }
-        val firstStreet = route?.instructions?.firstOrNull()?.streetName?.let { " אל $it" } ?: ""
+        val relativeTurn = context.getString(
+            when {
+                diff in -40.0..40.0 -> R.string.walk_exit_straight
+                diff in 40.0..140.0 -> R.string.walk_exit_right
+                diff in -140.0..-40.0 -> R.string.walk_exit_left
+                else -> R.string.walk_exit_turn_around
+            }
+        )
+        val firstStreet = route?.instructions?.firstOrNull()?.streetName?.let {
+            context.getString(R.string.walk_exit_onto_street, it)
+        } ?: ""
         return WalkingInstruction(
-            text = "$relativeTurn ($compass)$firstStreet",
+            text = context.getString(R.string.walk_exit_with_compass, relativeTurn, compass, firstStreet),
             distanceMeters = 0.0,
             streetName = null
         )
@@ -397,7 +408,7 @@ private fun buildExitDirectionInstruction(
 
     if (route == null) {
         return WalkingInstruction(
-            text = "צא לכיוון $compass לעבר היעד",
+            text = context.getString(R.string.walk_start_compass_to_dest, compass),
             distanceMeters = TransitRouteEngine.calculateDistanceMeters(fromLat, fromLon, toLat, toLon) ?: 0.0,
             streetName = null
         )
@@ -406,6 +417,7 @@ private fun buildExitDirectionInstruction(
 }
 
 private fun enhanceInstructions(
+    context: Context,
     route: WalkingRoute?,
     busArrivalHeading: Double?,
     fromLat: Double?,
@@ -416,6 +428,7 @@ private fun enhanceInstructions(
 ): List<WalkingInstruction> {
     val base = route?.instructions.orEmpty()
     val exitHint = buildExitDirectionInstruction(
+        context = context,
         route = route,
         busArrivalHeading = busArrivalHeading,
         fromLat = fromLat,
@@ -428,7 +441,10 @@ private fun enhanceInstructions(
     if (base.isEmpty()) return listOf(exitHint)
     return if (isExitingTransit) {
         val first = base.first()
-        val firstWithoutRedundantPrefix = if (first.text.startsWith("צא לדרך")) {
+        val firstWithoutRedundantPrefix = if (
+            first.text.startsWith("צא לדרך") ||
+            first.text.startsWith("Head ", ignoreCase = true)
+        ) {
             base.drop(1)
         } else {
             base
@@ -441,11 +457,18 @@ private fun enhanceInstructions(
 
 private fun instructionDirectionSymbol(text: String): String {
     return when {
-        text.contains("לאחור") -> "↩"
-        text.contains("ימינה") -> "↱"
-        text.contains("שמאלה") -> "↰"
-        text.contains("כיכר") || text.contains("מעגל") -> "↻"
-        text.contains("יעד") || text.contains("הגעת") -> "🏁"
+        text.contains("לאחור") ||
+            text.contains("turn around", ignoreCase = true) ||
+            text.contains("u-turn", ignoreCase = true) -> "↩"
+        text.contains("ימינה") || text.contains("right", ignoreCase = true) -> "↱"
+        text.contains("שמאלה") || text.contains("left", ignoreCase = true) -> "↰"
+        text.contains("כיכר") ||
+            text.contains("מעגל") ||
+            text.contains("roundabout", ignoreCase = true) -> "↻"
+        text.contains("יעד") ||
+            text.contains("הגעת") ||
+            text.contains("destination", ignoreCase = true) ||
+            text.contains("arrive", ignoreCase = true) -> "🏁"
         else -> "↑"
     }
 }
@@ -540,7 +563,7 @@ private fun WalkTimelineSection(
                         color = walkGreen.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = "$walkMinutes דק' · $distanceMeters מ'",
+                            text = stringResource(R.string.journey_walk_minutes_meters, walkMinutes, distanceMeters),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = walkGreen,
@@ -573,7 +596,7 @@ private fun WalkTimelineSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "הוראות הליכה",
+                                text = stringResource(R.string.journey_walk_instructions_title),
                                 fontSize = 12.sp,
                                 color = walkGreen,
                                 fontWeight = FontWeight.Bold,
@@ -581,7 +604,9 @@ private fun WalkTimelineSection(
                                 softWrap = false
                             )
                             Text(
-                                text = if (expanded) "הסתר הוראות ▲" else "הצג הוראות ▼",
+                                text = stringResource(
+                                    if (expanded) R.string.journey_hide_instructions else R.string.journey_show_instructions
+                                ),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = walkGreen,
@@ -600,7 +625,11 @@ private fun WalkTimelineSection(
                         ) {
                             HorizontalDivider(color = walkGreen.copy(alpha = 0.2f))
                             instructions.forEach { inst ->
-                                val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                val distSuffix = if (inst.distanceMeters >= 5) {
+                                    stringResource(R.string.journey_distance_meters_paren, inst.distanceMeters.roundToInt())
+                                } else {
+                                    ""
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -627,15 +656,24 @@ private fun WalkTimelineSection(
 }
 
 private fun formatJourneyDetailsSummaryHeader(
+    context: Context,
     journey: TransitRouteEngine.Journey,
     totalWalkMins: Long
 ): String {
-    if (journey.legs.isEmpty()) return "הליכה רגלית בלבד"
-    if (journey.legs.size == 1 && totalWalkMins == 0L) return "מסלול ישיר"
-    val busLabel = if (journey.legs.size == 1) "אוטובוס אחד" else "${journey.legs.size} אוטובוסים"
+    if (journey.legs.isEmpty()) return context.getString(R.string.journey_walk_only_label)
+    if (journey.legs.size == 1 && totalWalkMins == 0L) return context.getString(R.string.journey_direct_route_label)
+    val busLabel = context.resources.getQuantityString(
+        R.plurals.journey_buses_count,
+        journey.legs.size,
+        journey.legs.size
+    )
     return if (totalWalkMins > 0L) {
-        val walkText = if (totalWalkMins == 1L) "דקה אחת" else "$totalWalkMins דקות"
-        "$busLabel, הליכה $walkText"
+        val walkText = context.resources.getQuantityString(
+            R.plurals.journey_walk_minutes_word,
+            totalWalkMins.toInt(),
+            totalWalkMins.toInt()
+        )
+        context.getString(R.string.journey_summary_buses_and_walk, busLabel, walkText)
     } else {
         busLabel
     }
@@ -649,11 +687,15 @@ fun JourneyDetailsScreen(
     walkingRouter: GraphHopperWalkingRouter,
     mapStorage: OfflineMapStorage,
     onBack: () -> Unit,
-    onGoHome: () -> Unit = onBack
+    onGoHome: () -> Unit = onBack,
+    onNavigateToLine: ((routeId: String, lineNumber: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val scrollState = rememberScrollState()
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dirArrow = if (isRtl) "←" else "→"
+    fun bidi(text: String): String = if (isRtl || text.isBlank()) text else "\u2068$text\u2069"
 
     var isMapFullScreen by remember { mutableStateOf(false) }
     var fareInfoToShow by remember { mutableStateOf<FareResult?>(null) }
@@ -667,13 +709,14 @@ fun JourneyDetailsScreen(
     }
 
     fareInfoToShow?.let { fare ->
+        val formattedPrice = String.format(Locale.US, "%.2f", fare.priceNis)
         AlertDialog(
             onDismissRequest = { fareInfoToShow = null },
             title = { Text(stringResource(R.string.ui_0e0b84)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        stringResource(R.string.ui_0e4472, fare.priceNis),
+                        stringResource(R.string.ui_0e4472, formattedPrice),
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
                         color = MaterialTheme.colorScheme.primary
@@ -691,29 +734,16 @@ fun JourneyDetailsScreen(
 
     val isWalkOnly = journey.legs.isEmpty()
     val firstLeg = journey.legs.firstOrNull()
-    val lastLeg = journey.legs.lastOrNull()
     val initialLat = journey.initialWalk?.fromLat ?: firstLeg?.fromLat ?: 31.7683
     val initialLon = journey.initialWalk?.fromLon ?: firstLeg?.fromLon ?: 35.2137
     val mapFile: File = mapStorage.getMapFile()
 
-    val aerialOriginToDest = TransitRouteEngine.calculateDistanceMeters(
-        firstLeg?.fromLat, firstLeg?.fromLon,
-        lastLeg?.toLat, lastLeg?.toLon
-    )
-    val totalLegMeters = journey.legs.sumOf { leg ->
-        TransitRouteEngine.calculateDistanceMeters(leg.fromLat, leg.fromLon, leg.toLat, leg.toLon) ?: 3000.0
-    }
-    val fareMeters = aerialOriginToDest?.takeIf { it > 0.0 } ?: totalLegMeters
-
-    val isHeavyTrain = journey.legs.any { it.isHeavyRail || it.agencyName.contains("רכבת ישראל") }
-    val hasBusLeg = journey.legs.any { !it.isHeavyRail && !it.agencyName.contains("רכבת ישראל") }
     val fare = remember(journey) {
         if (isWalkOnly) null
-        else FareCalculator.calculateFare(
-            totalDistanceMeters = fareMeters,
-            isTrainIncluded = isHeavyTrain,
-            durationMinutes = journey.durationMinutes,
-            hasBusLeg = hasBusLeg
+        else FareCalculator.calculateJourneyFare(
+            context = context,
+            legs = journey.legs,
+            durationMinutes = journey.durationMinutes
         )
     }
 
@@ -1121,13 +1151,13 @@ fun JourneyDetailsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${journey.departureAt.format(journeyTimeFormatter)} ← ${journey.arrivalAt.format(journeyTimeFormatter)}",
+                                text = "${journey.departureAt.format(journeyTimeFormatter)} $dirArrow ${journey.arrivalAt.format(journeyTimeFormatter)}",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = formatJourneyDetailsSummaryHeader(journey, totalWalkMinsSummary),
+                                text = formatJourneyDetailsSummaryHeader(context, journey, totalWalkMinsSummary),
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1138,7 +1168,7 @@ fun JourneyDetailsScreen(
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                         ) {
                             Text(
-                                text = "${journey.durationMinutes} דק'",
+                                text = stringResource(R.string.ui_c16405, journey.durationMinutes),
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -1158,10 +1188,10 @@ fun JourneyDetailsScreen(
                         journey.initialWalk?.let {
                             WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
                             if (journey.legs.isNotEmpty()) {
-                                Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             } else {
                                 Text(
-                                    text = "הליכה רגלית (${journey.durationMinutes} דק')",
+                                    text = stringResource(R.string.journey_walk_only_duration, journey.durationMinutes),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.secondary
@@ -1170,24 +1200,30 @@ fun JourneyDetailsScreen(
                         }
                         journey.legs.forEachIndexed { idx, leg ->
                             val badgeLabel = leg.lineNumber.ifBlank {
-                                if (leg.isHeavyRail) "רכבת" else leg.lineName.take(10)
+                                if (leg.isHeavyRail) stringResource(R.string.common_train) else leg.lineName.take(10)
                             }
+                            val canOpenLine = onNavigateToLine != null && leg.routeId.isNotBlank()
                             TransitLineBadge(
                                 lineNumber = badgeLabel,
                                 agencyName = leg.agencyName,
-                                routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3"
+                                routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3",
+                                modifier = if (canOpenLine) {
+                                    Modifier.clickable { onNavigateToLine?.invoke(leg.routeId, leg.lineNumber) }
+                                } else {
+                                    Modifier
+                                }
                             )
                             if (idx < journey.legs.lastIndex) {
-                                Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 val nextLeg = journey.legs[idx + 1]
                                 if (journey.transferWalks.containsKey(idx) || leg.toStopId != nextLeg.fromStopId) {
                                     WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
-                                    Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                         journey.finalWalk?.let {
-                            Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
                         }
                     }
@@ -1199,15 +1235,37 @@ fun JourneyDetailsScreen(
                         FilledTonalButton(
                             onClick = {
                                 val summary = buildString {
-                                    append("פירוט מסלול נסיעה:\n")
-                                    append("יציאה: ${journey.departureAt.format(journeyTimeFormatter)} | הגעה: ${journey.arrivalAt.format(journeyTimeFormatter)} (${journey.durationMinutes} דק')\n\n")
+                                    append(context.getString(R.string.journey_clipboard_header))
+                                    append("\n")
+                                    append(
+                                        context.getString(
+                                            R.string.journey_clipboard_times,
+                                            journey.departureAt.format(journeyTimeFormatter),
+                                            journey.arrivalAt.format(journeyTimeFormatter),
+                                            journey.durationMinutes
+                                        )
+                                    )
+                                    append("\n\n")
                                     journey.initialWalk?.let { iw ->
                                         val ghInit = walkingRoutesMap["initial"]
                                         val dist = ghInit?.distanceMeters?.roundToInt() ?: iw.distanceMeters.roundToInt()
-                                        val walkTitle = if (isWalkOnly) "הליכה רגלית ליעד" else "הליכה לתחנה"
+                                        val walkTitle = context.getString(
+                                            if (isWalkOnly) R.string.journey_walk_only_to_dest else R.string.journey_walk_to_stop
+                                        )
                                         val toLabel = formatStopNameWithCode(iw.toStopName, iw.toStopCode, iw.toStopId)
-                                        append("$walkTitle: מ-${iw.fromName} ל-$toLabel (כ-$dist מ', ${iw.walkMinutes} דק')\n")
+                                        append(
+                                            context.getString(
+                                                R.string.journey_clipboard_walk_span,
+                                                walkTitle,
+                                                iw.fromName,
+                                                toLabel,
+                                                dist,
+                                                iw.walkMinutes
+                                            )
+                                        )
+                                        append("\n")
                                         enhanceInstructions(
+                                            context = context,
                                             route = ghInit,
                                             busArrivalHeading = null,
                                             fromLat = iw.fromLat,
@@ -1216,23 +1274,52 @@ fun JourneyDetailsScreen(
                                             toLon = iw.toLon,
                                             isExitingTransit = false
                                         ).forEach { inst ->
-                                            val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                            val distSuffix = if (inst.distanceMeters >= 5) {
+                                                context.getString(R.string.journey_distance_meters_paren, inst.distanceMeters.roundToInt())
+                                            } else {
+                                                ""
+                                            }
                                             append("  • ${inst.text}$distSuffix\n")
                                         }
                                         append("\n")
                                     }
                                     journey.legs.forEachIndexed { i, leg ->
-                                        val lineTitle = if (leg.lineNumber.isNotBlank()) "קו ${leg.lineNumber}" else leg.lineName.ifBlank { "רכבת" }
+                                        val lineTitle = if (leg.lineNumber.isNotBlank()) {
+                                            context.getString(R.string.ui_e041ba, leg.lineNumber)
+                                        } else {
+                                            leg.lineName.ifBlank { context.getString(R.string.common_train) }
+                                        }
                                         val fromLabel = formatStopNameWithCode(leg.fromStopName, leg.fromStopCode, leg.fromStopId)
                                         val toLabel = formatStopNameWithCode(leg.toStopName, leg.toStopCode, leg.toStopId)
                                         append("${i + 1}. $lineTitle (${leg.agencyName})\n")
-                                        append("   עליה: $fromLabel בשעה ${leg.departureAt.format(journeyTimeFormatter)}\n")
-                                        append("   ירידה: $toLabel בשעה ${leg.arrivalAt.format(journeyTimeFormatter)}\n")
+                                        append(
+                                            context.getString(
+                                                R.string.journey_clipboard_board,
+                                                fromLabel,
+                                                leg.departureAt.format(journeyTimeFormatter)
+                                            )
+                                        )
+                                        append("\n")
+                                        append(
+                                            context.getString(
+                                                R.string.journey_clipboard_alight,
+                                                toLabel,
+                                                leg.arrivalAt.format(journeyTimeFormatter)
+                                            )
+                                        )
+                                        append("\n")
                                         walkingRoutesMap["transfer_$i"]?.let { tr ->
-                                            append("   הליכה להחלפה (${tr.distanceMeters.roundToInt()} מ'):\n")
+                                            append(
+                                                context.getString(
+                                                    R.string.journey_clipboard_transfer_walk,
+                                                    tr.distanceMeters.roundToInt()
+                                                )
+                                            )
+                                            append("\n")
                                             val busHeading = legVisualDataMap[i]?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
                                             val nextLeg = journey.legs.getOrNull(i + 1)
                                             enhanceInstructions(
+                                                context = context,
                                                 route = tr,
                                                 busArrivalHeading = busHeading,
                                                 fromLat = leg.toLat,
@@ -1241,7 +1328,11 @@ fun JourneyDetailsScreen(
                                                 toLon = nextLeg?.fromLon,
                                                 isExitingTransit = true
                                             ).forEach { inst ->
-                                                val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                                val distSuffix = if (inst.distanceMeters >= 5) {
+                                                    context.getString(R.string.journey_distance_meters_paren, inst.distanceMeters.roundToInt())
+                                                } else {
+                                                    ""
+                                                }
                                                 append("     • ${inst.text}$distSuffix\n")
                                             }
                                         }
@@ -1251,9 +1342,19 @@ fun JourneyDetailsScreen(
                                         val dist = ghFin?.distanceMeters?.roundToInt() ?: fw.distanceMeters.roundToInt()
                                         val fromLabel = formatStopNameWithCode(fw.fromStopName, fw.fromStopCode, fw.fromStopId)
                                         val toLabel = formatStopNameWithCode(fw.toStopName, fw.toStopCode, fw.toStopId)
-                                        append("הליכה מסכמת ליעד: כ-$dist מ' (${fw.walkMinutes} דק') מ-$fromLabel ל-$toLabel\n")
+                                        append(
+                                            context.getString(
+                                                R.string.journey_clipboard_final_walk,
+                                                dist,
+                                                fw.walkMinutes,
+                                                fromLabel,
+                                                toLabel
+                                            )
+                                        )
+                                        append("\n")
                                         val lastHeading = legVisualDataMap[journey.legs.lastIndex]?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
                                         enhanceInstructions(
+                                            context = context,
                                             route = ghFin,
                                             busArrivalHeading = lastHeading,
                                             fromLat = fw.fromLat,
@@ -1262,13 +1363,21 @@ fun JourneyDetailsScreen(
                                             toLon = fw.toLon,
                                             isExitingTransit = !isWalkOnly
                                         ).forEach { inst ->
-                                            val distSuffix = if (inst.distanceMeters >= 5) " (${inst.distanceMeters.roundToInt()} מ')" else ""
+                                            val distSuffix = if (inst.distanceMeters >= 5) {
+                                                context.getString(R.string.journey_distance_meters_paren, inst.distanceMeters.roundToInt())
+                                            } else {
+                                                ""
+                                            }
                                             append("  • ${inst.text}$distSuffix\n")
                                         }
                                     }
                                 }
                                 clipboardManager.setText(AnnotatedString(summary))
-                                Toast.makeText(context, "סיכום הנסיעה הועתק ללוח!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.journey_copied_toast),
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             shape = RoundedCornerShape(20.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -1284,6 +1393,7 @@ fun JourneyDetailsScreen(
                         }
 
                         if (fare != null) {
+                            val formattedBtnPrice = String.format(Locale.US, "%.2f", fare.priceNis)
                             FilledTonalButton(
                                 onClick = { fareInfoToShow = fare },
                                 shape = RoundedCornerShape(20.dp),
@@ -1291,7 +1401,7 @@ fun JourneyDetailsScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(
-                                    text = stringResource(R.string.ui_d10b6d, fare.priceNis),
+                                    text = stringResource(R.string.ui_d10b6d, formattedBtnPrice),
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     softWrap = false,
@@ -1312,6 +1422,7 @@ fun JourneyDetailsScreen(
                     val walkMins = ghWalk?.let { kotlin.math.ceil(it.estimatedSeconds / 60.0).toLong().coerceAtLeast(1L) } ?: iw.walkMinutes
                     val toStopLabel = formatStopNameWithCode(iw.toStopName, iw.toStopCode, iw.toStopId)
                     val initialInstructions = enhanceInstructions(
+                        context = context,
                         route = ghWalk,
                         busArrivalHeading = null,
                         fromLat = iw.fromLat,
@@ -1321,8 +1432,14 @@ fun JourneyDetailsScreen(
                         isExitingTransit = false
                     )
                     WalkTimelineSection(
-                        title = if (isWalkOnly) "הליכה רגלית ליעד" else "הליכה לתחנה",
-                        fromToText = "מ-${iw.fromName} ל-$toStopLabel",
+                        title = stringResource(
+                            if (isWalkOnly) R.string.journey_walk_only_to_dest else R.string.journey_walk_to_stop
+                        ),
+                        fromToText = stringResource(
+                            R.string.journey_from_to_inline,
+                            bidi(iw.fromName),
+                            bidi(toStopLabel)
+                        ),
                         distanceMeters = distMeters,
                         walkMinutes = walkMins,
                         instructions = initialInstructions,
@@ -1386,7 +1503,9 @@ fun JourneyDetailsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = OperatorTheme.buildFromToAnnotatedText("מ-$fromStopTitle"),
+                                    text = OperatorTheme.buildFromToAnnotatedText(
+                                        stringResource(R.string.journey_from_prefix, bidi(fromStopTitle))
+                                    ),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     modifier = Modifier.weight(1f)
@@ -1410,13 +1529,24 @@ fun JourneyDetailsScreen(
                                     modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    val canOpenLine = onNavigateToLine != null && leg.routeId.isNotBlank()
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (canOpenLine) {
+                                                    Modifier.clickable {
+                                                        onNavigateToLine?.invoke(leg.routeId, leg.lineNumber)
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         val badgeLabel = leg.lineNumber.ifBlank {
-                                            if (leg.isHeavyRail) "רכבת" else leg.lineName.take(10)
+                                            if (leg.isHeavyRail) stringResource(R.string.common_train) else leg.lineName.take(10)
                                         }
                                         TransitLineBadge(
                                             lineNumber = badgeLabel,
@@ -1436,14 +1566,31 @@ fun JourneyDetailsScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        if (canOpenLine) {
+                                            Text(
+                                                text = dirArrow,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = opColor
+                                            )
+                                        }
                                     }
 
                                     val stopSteps = (intermediateStops.size - 1).coerceAtLeast(0)
+                                    val rideText = pluralStringResource(
+                                        R.plurals.journey_ride_minutes,
+                                        rideMinutes.toInt(),
+                                        rideMinutes.toInt()
+                                    )
                                     val rideMeta = if (intermediateStops.size >= 2) {
-                                        val stopWord = if (stopSteps == 1) "תחנה אחת" else "$stopSteps תחנות"
-                                        "נסיעה של $rideMinutes דק' · $stopWord"
+                                        val stopsText = pluralStringResource(
+                                            R.plurals.line_stops_count,
+                                            stopSteps,
+                                            stopSteps
+                                        )
+                                        "$rideText · $stopsText"
                                     } else {
-                                        "נסיעה של $rideMinutes דק'"
+                                        rideText
                                     }
 
                                     Surface(
@@ -1468,7 +1615,9 @@ fun JourneyDetailsScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             Text(
-                                                text = if (showIntermediateStops) "הסתר תחנות ▲" else "תחנות ביניים ▼",
+                                                text = stringResource(
+                                                    if (showIntermediateStops) R.string.journey_hide_stops else R.string.journey_show_stops
+                                                ),
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = opColor,
@@ -1489,7 +1638,7 @@ fun JourneyDetailsScreen(
                                                 Text(stringResource(R.string.ui_fbf5b8), style = MaterialTheme.typography.bodySmall)
                                             } else if (intermediateStops.isEmpty()) {
                                                 Text(
-                                                    text = "לא זמינה רשימת תחנות ביניים לנסיעה זו",
+                                                    text = stringResource(R.string.journey_no_intermediate_stops),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -1528,7 +1677,9 @@ fun JourneyDetailsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = OperatorTheme.buildFromToAnnotatedText("ל-$toStopTitle"),
+                                    text = OperatorTheme.buildFromToAnnotatedText(
+                                        stringResource(R.string.journey_to_prefix, bidi(toStopTitle))
+                                    ),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     modifier = Modifier.weight(1f)
@@ -1549,7 +1700,7 @@ fun JourneyDetailsScreen(
                         val tw = journey.transferWalks[legIdx]
                         val sameStop = tw == null && leg.toStopId == nextLeg.fromStopId
                         val nextLineLabel = nextLeg.lineNumber.ifBlank {
-                            if (nextLeg.isHeavyRail) "רכבת" else nextLeg.lineName
+                            if (nextLeg.isHeavyRail) stringResource(R.string.common_train) else nextLeg.lineName
                         }
 
                         if (sameStop) {
@@ -1590,7 +1741,11 @@ fun JourneyDetailsScreen(
                                         .padding(vertical = 4.dp)
                                 ) {
                                     Text(
-                                        text = "המתנה להחלפה לקו $nextLineLabel באותה תחנה · $totalGapMinutes דק'",
+                                        text = stringResource(
+                                            R.string.journey_transfer_same_stop_wait,
+                                            nextLineLabel,
+                                            totalGapMinutes
+                                        ),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1614,6 +1769,7 @@ fun JourneyDetailsScreen(
                             val nextFromTitle = formatStopNameWithCode(nextLeg.fromStopName, nextLeg.fromStopCode, nextLeg.fromStopId)
                             val busHeading = visual?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
                             val transferInstructions = enhanceInstructions(
+                                context = context,
                                 route = ghTransfer,
                                 busArrivalHeading = busHeading,
                                 fromLat = tw?.fromLat ?: leg.toLat,
@@ -1624,8 +1780,16 @@ fun JourneyDetailsScreen(
                             )
 
                             WalkTimelineSection(
-                                title = "הליכה להחלפה לקו $nextLineLabel (המתנה $waitAfterWalk דק')",
-                                fromToText = "מ-$toStopTitle ל-$nextFromTitle",
+                                title = stringResource(
+                                    R.string.journey_transfer_walk_title,
+                                    nextLineLabel,
+                                    waitAfterWalk
+                                ),
+                                fromToText = stringResource(
+                                    R.string.journey_from_to_inline,
+                                    bidi(toStopTitle),
+                                    bidi(nextFromTitle)
+                                ),
                                 distanceMeters = distMeters,
                                 walkMinutes = walkMins,
                                 instructions = transferInstructions,
@@ -1644,6 +1808,7 @@ fun JourneyDetailsScreen(
                     val toLabel = formatStopNameWithCode(walk.toStopName, walk.toStopCode, walk.toStopId)
                     val lastBusHeading = legVisualDataMap[journey.legs.lastIndex]?.mapPathPoints?.let { computeArrivalHeadingDegrees(it) }
                     val finalInstructions = enhanceInstructions(
+                        context = context,
                         route = ghFinal,
                         busArrivalHeading = lastBusHeading,
                         fromLat = walk.fromLat,
@@ -1653,8 +1818,12 @@ fun JourneyDetailsScreen(
                         isExitingTransit = !isWalkOnly
                     )
                     WalkTimelineSection(
-                        title = "הליכה מסכמת ליעד",
-                        fromToText = "מ-$fromLabel ל-$toLabel",
+                        title = stringResource(R.string.journey_final_walk_title),
+                        fromToText = stringResource(
+                            R.string.journey_from_to_inline,
+                            bidi(fromLabel),
+                            bidi(toLabel)
+                        ),
                         distanceMeters = distMeters,
                         walkMinutes = walkMins,
                         instructions = finalInstructions,
@@ -1684,6 +1853,7 @@ fun JourneyDetailsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val lastLeg = journey.legs.lastOrNull()
                         val destLabel = when {
                             journey.finalWalk != null -> formatStopNameWithCode(
                                 journey.finalWalk.toStopName, journey.finalWalk.toStopCode, journey.finalWalk.toStopId
@@ -1697,7 +1867,9 @@ fun JourneyDetailsScreen(
                             else -> ""
                         }
                         Text(
-                            text = OperatorTheme.buildFromToAnnotatedText("הגעה ל-$destLabel"),
+                            text = OperatorTheme.buildFromToAnnotatedText(
+                                stringResource(R.string.journey_arrive_at_dest, bidi(destLabel))
+                            ),
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                             modifier = Modifier.weight(1f)
