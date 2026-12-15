@@ -4,11 +4,11 @@ package il.co.israeltransit.offline
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -24,11 +24,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -64,6 +66,7 @@ import org.maplibre.geojson.Point
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDateTime
+import java.util.Locale
 
 private val WEEK_DAYS_HEBREW = listOf(
     DayOfWeek.SUNDAY,
@@ -75,30 +78,50 @@ private val WEEK_DAYS_HEBREW = listOf(
     DayOfWeek.SATURDAY
 )
 
-private fun hebrewDayName(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
-    DayOfWeek.SUNDAY -> "יום ראשון"
-    DayOfWeek.MONDAY -> "יום שני"
-    DayOfWeek.TUESDAY -> "יום שלישי"
-    DayOfWeek.WEDNESDAY -> "יום רביעי"
-    DayOfWeek.THURSDAY -> "יום חמישי"
-    DayOfWeek.FRIDAY -> "יום שישי"
-    DayOfWeek.SATURDAY -> "יום שבת"
+private fun dayOfWeekDisplayName(context: Context, dayOfWeek: DayOfWeek): String {
+    val resId = when (dayOfWeek) {
+        DayOfWeek.SUNDAY -> R.string.day_sunday
+        DayOfWeek.MONDAY -> R.string.day_monday
+        DayOfWeek.TUESDAY -> R.string.day_tuesday
+        DayOfWeek.WEDNESDAY -> R.string.day_wednesday
+        DayOfWeek.THURSDAY -> R.string.day_thursday
+        DayOfWeek.FRIDAY -> R.string.day_friday
+        DayOfWeek.SATURDAY -> R.string.day_saturday
+    }
+    return context.getString(resId)
 }
 
-private fun formatWaitDuration(minutes: Long): String {
-    if (minutes <= 0L) return "עכשיו"
-    if (minutes < 60L) return "בעוד $minutes דקות"
+private fun formatWaitDuration(context: Context, minutes: Long): String {
+    if (minutes <= 0L) return context.getString(R.string.ui_62c60a)
+    if (minutes < 60L) {
+        return context.resources.getQuantityString(
+            R.plurals.wait_in_minutes,
+            minutes.toInt(),
+            minutes.toInt()
+        )
+    }
 
     val hours = minutes / 60L
     val remMinutes = minutes % 60L
 
-    return when {
-        hours == 1L && remMinutes == 0L -> "בעוד שעה"
-        hours == 1L -> "בעוד שעה ו-$remMinutes דקות"
-        hours == 2L && remMinutes == 0L -> "בעוד שעתיים"
-        hours == 2L -> "בעוד שעתיים ו-$remMinutes דקות"
-        remMinutes == 0L -> "בעוד $hours שעות"
-        else -> "בעוד $hours שעות ו-$remMinutes דקות"
+    if (remMinutes == 0L) {
+        return when (hours) {
+            1L -> context.getString(R.string.wait_in_one_hour)
+            2L -> context.getString(R.string.wait_in_two_hours)
+            else -> context.getString(R.string.wait_in_hours, hours)
+        }
+    }
+
+    val remMinsText = context.resources.getQuantityString(
+        R.plurals.common_minutes_count,
+        remMinutes.toInt(),
+        remMinutes.toInt()
+    )
+
+    return when (hours) {
+        1L -> context.getString(R.string.wait_in_one_hour_and, remMinsText)
+        2L -> context.getString(R.string.wait_in_two_hours_and, remMinsText)
+        else -> context.getString(R.string.wait_in_hours_and, hours, remMinsText)
     }
 }
 
@@ -276,7 +299,7 @@ private fun getTripStopTimes(database: TransitDatabase, tripId: String): Map<Str
             val sec = startSec + profile.depOffsets[i]
             val h = (sec / 3600) % 24
             val m = (sec % 3600) / 60
-            result[sId] = String.format("%02d:%02d", h, m)
+            result[sId] = String.format(Locale.US, "%02d:%02d", h, m)
         }
     } finally {
         db.close()
@@ -314,6 +337,9 @@ fun LineSearchScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dirArrow = if (isRtl) "←" else "→"
+    fun bidi(text: String): String = if (isRtl || text.isBlank()) text else "\u2068$text\u2069"
 
     val database = remember(context) { TransitDatabase(context) }
     val repository = remember(database) { TransitRepository(database) }
@@ -600,7 +626,7 @@ fun LineSearchScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDifferencesDialog = false }) { Text("סגירה") }
+                TextButton(onClick = { showDifferencesDialog = false }) { Text(stringResource(R.string.ui_39d88b)) }
             }
         )
     }
@@ -627,7 +653,7 @@ fun LineSearchScreen(
                                 }
                         ) {
                             Text(
-                                text = hebrewDayName(day),
+                                text = dayOfWeekDisplayName(context, day),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isChosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
@@ -637,7 +663,7 @@ fun LineSearchScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDayPickerDialog = false }) { Text("ביטול") }
+                TextButton(onClick = { showDayPickerDialog = false }) { Text(stringResource(R.string.ui_5fac05)) }
             }
         )
     }
@@ -655,7 +681,7 @@ fun LineSearchScreen(
                 }) { Text(stringResource(R.string.ui_07aecd)) }
             },
             dismissButton = {
-                TextButton(onClick = { historyItemToDelete = null }) { Text("ביטול") }
+                TextButton(onClick = { historyItemToDelete = null }) { Text(stringResource(R.string.ui_5fac05)) }
             }
         )
     }
@@ -696,7 +722,7 @@ fun LineSearchScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { clickedStopForAction = null }) { Text("סגירה") }
+                TextButton(onClick = { clickedStopForAction = null }) { Text(stringResource(R.string.ui_39d88b)) }
             }
         )
     }
@@ -829,7 +855,11 @@ fun LineSearchScreen(
         verticalArrangement = Arrangement.spacedBy(sectionSpacing)
     ) {
         SearchScreenTopHeader(
-            title = if (selectedLine == null) stringResource(R.string.ui_44a8a7) else "קו ${selectedLine!!.lineNumber}",
+            title = if (selectedLine == null) {
+                stringResource(R.string.ui_44a8a7)
+            } else {
+                stringResource(R.string.ui_e041ba, selectedLine!!.lineNumber)
+            },
             onBack = onBack
         )
 
@@ -870,6 +900,11 @@ fun LineSearchScreen(
                     }
                 )
 
+                val selectedOperatorLabel = OperatorTheme.ALL_OPERATORS
+                    .firstOrNull { it.dbFilter == agencyFilter }
+                    ?.let { stringResource(it.labelRes) }
+                    ?: agencyFilter.ifBlank { stringResource(R.string.line_operator_dropdown_hint) }
+
                 Box(modifier = Modifier.weight(1f).height(56.dp)) {
                     OutlinedButton(
                         onClick = { showAgencyDropdown = true },
@@ -883,7 +918,7 @@ fun LineSearchScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = agencyFilter.ifBlank { "מפעיל ▾" },
+                                text = selectedOperatorLabel,
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -908,9 +943,9 @@ fun LineSearchScreen(
                         )
                         OperatorTheme.ALL_OPERATORS.forEach { op ->
                             DropdownMenuItem(
-                                text = { Text(op, fontSize = 13.sp) },
+                                text = { Text(stringResource(op.labelRes), fontSize = 13.sp) },
                                 onClick = {
-                                    agencyFilter = op
+                                    agencyFilter = op.dbFilter
                                     showAgencyDropdown = false
                                 }
                             )
@@ -955,7 +990,11 @@ fun LineSearchScreen(
                     "${line.destinationName} - ${line.destinationCity}"
                 }
 
-                return if (dest.isNotBlank()) "מ- $orig ← ל- $dest" else orig
+                return if (dest.isNotBlank()) {
+                    context.getString(R.string.line_from_to_format, bidi(orig), bidi(dest))
+                } else {
+                    orig
+                }
             }
 
             groupedLines.forEach { group ->
@@ -1059,7 +1098,7 @@ fun LineSearchScreen(
                                     fontSize = 13.5.sp
                                 )
                             }
-                            Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
 
                         if (group.backwardLine != null) {
@@ -1091,7 +1130,7 @@ fun LineSearchScreen(
                                         fontSize = 13.5.sp
                                     )
                                 }
-                                Text("←", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1149,7 +1188,11 @@ fun LineSearchScreen(
                             val topCityLabel = if (isUrbanLine || cardLine.destinationCity.isBlank()) {
                                 cardLine.originCity.ifBlank { cardLine.destinationCity }
                             } else {
-                                "מ- ${cardLine.originCity} ← ל- ${cardLine.destinationCity}"
+                                stringResource(
+                                    R.string.line_from_to_format,
+                                    bidi(cardLine.originCity),
+                                    bidi(cardLine.destinationCity)
+                                )
                             }
 
                             if (topCityLabel.isNotBlank()) {
@@ -1169,7 +1212,7 @@ fun LineSearchScreen(
                                     color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)
                                 ) {
                                     Text(
-                                        text = "קו סיבובי",
+                                        text = stringResource(R.string.line_circular),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.secondary,
@@ -1220,7 +1263,11 @@ fun LineSearchScreen(
                         cardLine.destinationName
                     }
 
-                    val mainHeading = if (destFull.isNotBlank()) "מ- $originFull ← ל- $destFull" else originFull
+                    val mainHeading = if (destFull.isNotBlank()) {
+                        stringResource(R.string.line_from_to_format, bidi(originFull), bidi(destFull))
+                    } else {
+                        originFull
+                    }
 
                     Text(
                         text = OperatorTheme.buildFromToAnnotatedText(mainHeading),
@@ -1379,7 +1426,11 @@ fun LineSearchScreen(
                                 )
                                 if (info.nextDepartureAt != null && info.nextDayOfWeek != null) {
                                     Text(
-                                        text = stringResource(R.string.ui_502837, hebrewDayName(info.nextDayOfWeek), info.nextDepartureAt.format(timeFormatter)),
+                                        text = stringResource(
+                                            R.string.ui_502837,
+                                            dayOfWeekDisplayName(context, info.nextDayOfWeek),
+                                            info.nextDepartureAt.format(timeFormatter)
+                                        ),
                                         color = Color(0xFF2E7D32),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp
@@ -1394,8 +1445,12 @@ fun LineSearchScreen(
                                     fontSize = 13.sp
                                 )
                                 if (info.nextDepartureAt != null) {
-                                    val whenText = if (info.isTomorrow) "מחר"
-                                    else info.nextDayOfWeek?.let { hebrewDayName(it) } ?: "מחר"
+                                    val whenText = if (info.isTomorrow) {
+                                        stringResource(R.string.common_tomorrow)
+                                    } else {
+                                        info.nextDayOfWeek?.let { dayOfWeekDisplayName(context, it) }
+                                            ?: stringResource(R.string.common_tomorrow)
+                                    }
                                     Text(
                                         text = stringResource(R.string.ui_4eb8de, whenText, info.nextDepartureAt.format(timeFormatter)),
                                         color = Color(0xFF2E7D32),
@@ -1407,7 +1462,11 @@ fun LineSearchScreen(
                             info.nextDepartureAt != null -> {
                                 val diffMin = Duration.between(nowLocal, info.nextDepartureAt).toMinutes().coerceAtLeast(0)
                                 Text(
-                                    text = stringResource(R.string.ui_a977f3, info.nextDepartureAt.format(timeFormatter), formatWaitDuration(diffMin)),
+                                    text = stringResource(
+                                        R.string.ui_a977f3,
+                                        info.nextDepartureAt.format(timeFormatter),
+                                        formatWaitDuration(context, diffMin)
+                                    ),
                                     color = Color(0xFF2E7D32),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp
@@ -1421,13 +1480,17 @@ fun LineSearchScreen(
                     val boardingBorderColor = Color(0xFF2E7D32)
                     val dropOffBorderColor = Color(0xFFC62828)
 
+                    val finalDropOffGroupStart = remember(currentStops) {
+                        currentStops.indexOfLast { it.pickupAllowed } + 1
+                    }
+
                     currentStops.forEachIndexed { idx, st ->
                         val isSelected = selectedStopSequenceIndex == idx
                         val stopTime = tripStopTimesMap[st.stopId] ?: ""
 
-                        val showDropOffDivider = idx < currentStops.lastIndex &&
-                            !st.pickupAllowed &&
-                            (idx == 0 || currentStops[idx - 1].pickupAllowed)
+                        val showDropOffDivider = idx == finalDropOffGroupStart &&
+                            idx < currentStops.lastIndex &&
+                            !st.pickupAllowed
 
                         if (showDropOffDivider) {
                             Row(
@@ -1447,7 +1510,7 @@ fun LineSearchScreen(
                                     border = BorderStroke(1.dp, dropOffBorderColor.copy(alpha = 0.35f))
                                 ) {
                                     Text(
-                                        text = "להורדה בלבד",
+                                        text = stringResource(R.string.line_drop_off_only),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = dropOffBorderColor,
@@ -1561,7 +1624,11 @@ fun LineSearchScreen(
                             onClick = { showDayPickerDialog = true },
                             label = {
                                 Text(
-                                    text = if (isTodayMode) stringResource(R.string.ui_4b545f) else "${hebrewDayName(selectedDayOfWeek)} ▾",
+                                    text = if (isTodayMode) {
+                                        stringResource(R.string.ui_4b545f)
+                                    } else {
+                                        "${dayOfWeekDisplayName(context, selectedDayOfWeek)} ▾"
+                                    },
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     softWrap = false
