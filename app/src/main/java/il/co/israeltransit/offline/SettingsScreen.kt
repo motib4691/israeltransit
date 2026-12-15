@@ -1,4 +1,3 @@
-
 package il.co.israeltransit.offline
 
 import android.app.Activity
@@ -8,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -40,51 +41,51 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private data class CreditEntry(
-    val title: String,
-    val license: String,
-    val description: String
+    @StringRes val titleRes: Int,
+    @StringRes val licenseRes: Int,
+    @StringRes val descriptionRes: Int
 )
 
 private val APP_CREDITS_AND_LICENSES = listOf(
     CreditEntry(
-        title = "© OpenStreetMap contributors",
-        license = "רישיון: Open Database License (ODbL 1.0)",
-        description = "נתוני המפה, גבולות הים והמים, הפארקים, השבילים, שמות הרחובות, הכתובות ורשת ההליכה בישראל מבוססים על נתוני OpenStreetMap."
+        titleRes = R.string.credit_osm_title,
+        licenseRes = R.string.credit_osm_license,
+        descriptionRes = R.string.credit_osm_desc
     ),
     CreditEntry(
-        title = "משרד התחבורה בישראל (GTFS)",
-        license = "מאגר מידע ממשלתי פתוח",
-        description = "רשימת התחנות, הקווים, המסלולים ולוחות הזמנים מבוססים על קובצי ה-GTFS הפתוחים של משרד התחבורה."
+        titleRes = R.string.credit_gtfs_title,
+        licenseRes = R.string.credit_gtfs_license,
+        descriptionRes = R.string.credit_gtfs_desc
     ),
     CreditEntry(
-        title = "סמלי מפעילי התחבורה הציבורית בישראל",
-        license = "סימנים מסחריים של החברות הרלוונטיות",
-        description = "סמלי המפעילים המוצגים באפליקציה (כגון אגד, דן, מטרופולין, קווים, רכבת ישראל ואחרים, במידה ושולבו במשאבי היישום) הם סימנים מסחריים של חברות התחבורה המתאימות ומשמשים לצורך זיהוי אינפורמטיבי של המפעיל בלבד."
+        titleRes = R.string.credit_operators_title,
+        licenseRes = R.string.credit_operators_license,
+        descriptionRes = R.string.credit_operators_desc
     ),
     CreditEntry(
-        title = "MapLibre Native Android",
-        license = "רישיון: BSD 2-Clause License",
-        description = "מנוע תצוגת המפה הווקטורית הלא-מקוונת (Copyright © MapLibre contributors)."
+        titleRes = R.string.credit_maplibre_title,
+        licenseRes = R.string.credit_maplibre_license,
+        descriptionRes = R.string.credit_maplibre_desc
     ),
     CreditEntry(
-        title = "Protomaps / PMTiles & Tilemaker",
-        license = "רישיון: BSD 3-Clause / FTWPL",
-        description = "פורמט האריחים הווקטוריים הלא-מקוונים PMTiles (Copyright © Protomaps) וכלי יצירת האריחים Tilemaker."
+        titleRes = R.string.credit_pmtiles_title,
+        licenseRes = R.string.credit_pmtiles_license,
+        descriptionRes = R.string.credit_pmtiles_desc
     ),
     CreditEntry(
-        title = "GraphHopper Routing Engine",
-        license = "רישיון: Apache License 2.0",
-        description = "מנוע חישוב מסלולי ההליכה והפקת הוראות הפנייה (Copyright © GraphHopper GmbH)."
+        titleRes = R.string.credit_graphhopper_title,
+        licenseRes = R.string.credit_graphhopper_license,
+        descriptionRes = R.string.credit_graphhopper_desc
     ),
     CreditEntry(
-        title = "Google Noto Sans & Basemaps Fonts",
-        license = "רישיון: SIL Open Font License (OFL) 1.1",
-        description = "גופני הטקסט להצגת שמות ערים, רחובות ותחנות בעברית ובאנגלית על גבי המפה."
+        titleRes = R.string.credit_fonts_title,
+        licenseRes = R.string.credit_fonts_license,
+        descriptionRes = R.string.credit_fonts_desc
     ),
     CreditEntry(
-        title = "AndroidX, Jetpack Compose, Kotlin & תלויות תשתית",
-        license = "רישיון: Apache License 2.0 / MIT / BSD",
-        description = "כולל Jetpack Compose, Material 3, AndroidX, Kotlin, Kotlinx Coroutines, JTS Topology Suite, Gson, HPPC, Jackson ו-SLF4J."
+        titleRes = R.string.credit_androidx_title,
+        licenseRes = R.string.credit_androidx_license,
+        descriptionRes = R.string.credit_androidx_desc
     )
 )
 
@@ -269,7 +270,7 @@ private fun CompactFontScaleSegmentedBar(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = defaultOption.title,
+                    text = stringResource(defaultOption.titleRes),
                     fontSize = 12.sp,
                     lineHeight = 14.sp,
                     fontWeight = if (isDefaultSelected) FontWeight.Bold else FontWeight.Medium,
@@ -308,7 +309,7 @@ private fun CompactFontScaleSegmentedBar(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = scaleItem.title,
+                            text = stringResource(scaleItem.titleRes),
                             fontSize = 11.sp,
                             lineHeight = 13.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
@@ -360,6 +361,7 @@ fun SettingsScreen(
     val settings = remember(context) { TransitSettings(context) }
     val addressRepository = remember(context) { AddressSearchRepository(context) }
 
+    var appLanguage by remember { mutableStateOf(settings.appLanguage) }
     var maxTransfers by remember { mutableIntStateOf(settings.maxTransfers) }
     var minTransferMinutes by remember { mutableIntStateOf(settings.minTransferMinutes) }
     var maxTransferWaitMinutes by remember { mutableIntStateOf(settings.maxTransferWaitMinutes) }
@@ -415,7 +417,7 @@ fun SettingsScreen(
                     RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context)?.takeIf { it.isNotBlank() }
                 } catch (_: Exception) {
                     null
-                } ?: "צליל התראה מותאם"
+                } ?: context.getString(R.string.settings_custom_alert_sound)
                 alightRingtoneUri = pickedUri.toString()
                 alightRingtoneTitle = title
                 settings.alightAlertRingtoneUri = alightRingtoneUri
@@ -447,7 +449,7 @@ fun SettingsScreen(
             onDismissRequest = { showCityPickerDialog = false },
             title = {
                 Text(
-                    text = "בחירת עיר מגורים",
+                    text = stringResource(R.string.settings_pick_home_city_title),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -461,7 +463,7 @@ fun SettingsScreen(
                         value = citySearchQuery,
                         onValueChange = { citySearchQuery = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("הקלד שם עיר או יישוב...") },
+                        placeholder = { Text(stringResource(R.string.settings_pick_home_city_placeholder)) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         trailingIcon = {
@@ -491,7 +493,7 @@ fun SettingsScreen(
                                     }
                             ) {
                                 Text(
-                                    text = "ללא עיר מועדפת (ברירת מחדל)",
+                                    text = stringResource(R.string.settings_no_preferred_city),
                                     fontWeight = if (homeCity.isBlank()) FontWeight.Bold else FontWeight.Normal,
                                     color = if (homeCity.isBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -556,19 +558,19 @@ fun SettingsScreen(
                     APP_CREDITS_AND_LICENSES.forEachIndexed { index, item ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = item.title,
+                                text = stringResource(item.titleRes),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = item.license,
+                                text = stringResource(item.licenseRes),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = item.description,
+                                text = stringResource(item.descriptionRes),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -627,6 +629,43 @@ fun SettingsScreen(
             }
         }
 
+        // 0. כרטיס בחירת שפה (נפרד ובעיצוב תואם לשאר הבוררים)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = cardBorder,
+            elevation = CardDefaults.cardElevation(2.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_language_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Text(
+                    text = stringResource(R.string.settings_language_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                CompactSegmentedBar(
+                    items = AppLanguage.entries.map { it to stringResource(it.titleRes) },
+                    selected = appLanguage,
+                    onSelect = { lang ->
+                        appLanguage = lang
+                        settings.appLanguage = lang
+                        onSettingsChanged()
+                    }
+                )
+            }
+        }
+
         // 1. כרטיס תכנון מסלול והעדפות
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -654,9 +693,9 @@ fun SettingsScreen(
 
                 CompactSegmentedBar(
                     items = listOf(
-                        TransitModePreference.ALL to "כל האמצעים",
-                        TransitModePreference.PREFER_TRAIN to "העדפת רכבת",
-                        TransitModePreference.BUS_ONLY to "אוטובוסים בלבד"
+                        TransitModePreference.ALL to stringResource(R.string.settings_transit_mode_all),
+                        TransitModePreference.PREFER_TRAIN to stringResource(R.string.settings_transit_mode_prefer_train),
+                        TransitModePreference.BUS_ONLY to stringResource(R.string.settings_transit_mode_bus_only)
                     ),
                     selected = transitMode,
                     onSelect = { mode ->
@@ -675,13 +714,13 @@ fun SettingsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                 Text(
-                    text = "סדר הצגת תוצאות המסלול",
+                    text = stringResource(R.string.settings_route_sort_order),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
 
                 CompactSegmentedTwoRowGrid(
-                    items = RouteSortPreference.entries.map { it to it.title },
+                    items = RouteSortPreference.entries.map { it to stringResource(it.titleRes) },
                     selected = routeSortPreference,
                     onSelect = { pref ->
                         routeSortPreference = pref
@@ -691,7 +730,7 @@ fun SettingsScreen(
                 )
 
                 Text(
-                    text = routeSortPreference.description,
+                    text = stringResource(routeSortPreference.descriptionRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline
                 )
@@ -706,7 +745,7 @@ fun SettingsScreen(
 
                 Text(
                     text = if (maxTransfers == 0) stringResource(R.string.ui_0b906f)
-                    else stringResource(R.string.ui_661afb, maxTransfers),
+                    else pluralStringResource(R.plurals.settings_max_transfers_up_to, maxTransfers, maxTransfers),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.secondary,
                     fontWeight = FontWeight.Bold
@@ -789,7 +828,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "זמני המתנה בהחלפה",
+                    text = stringResource(R.string.settings_transfer_wait_times_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -801,7 +840,11 @@ fun SettingsScreen(
                 )
 
                 Text(
-                    text = stringResource(R.string.ui_18ea1b, minTransferMinutes),
+                    text = pluralStringResource(
+                        R.plurals.settings_min_transfer_wait_minutes,
+                        minTransferMinutes,
+                        minTransferMinutes
+                    ),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.secondary,
                     fontWeight = FontWeight.Bold
@@ -844,15 +887,15 @@ fun SettingsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                 Text(
-                    text = "מקסימום זמן המתנה בהחלפה (אופציונלי):",
+                    text = stringResource(R.string.settings_max_transfer_wait_label),
                     fontWeight = FontWeight.Medium
                 )
 
                 Text(
                     text = if (maxTransferWaitMinutes <= 0)
-                        "כבוי (ללא הגבלת מקסימום)"
+                        stringResource(R.string.settings_max_transfer_wait_off)
                     else
-                        "עד $maxTransferWaitMinutes דקות המתנה",
+                        stringResource(R.string.settings_max_transfer_wait_up_to, maxTransferWaitMinutes),
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (maxTransferWaitMinutes <= 0) MaterialTheme.colorScheme.outline
                     else MaterialTheme.colorScheme.secondary,
@@ -881,10 +924,10 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("כבוי", style = MaterialTheme.typography.bodySmall)
-                    Text("30 דק'", style = MaterialTheme.typography.bodySmall)
-                    Text("60 דק'", style = MaterialTheme.typography.bodySmall)
-                    Text("90 דק'", style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.settings_off), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.settings_30_min), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.settings_60_min), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.settings_90_min), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -902,14 +945,14 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "אזור מגורים",
+                    text = stringResource(R.string.settings_home_city_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
 
                 Text(
-                    text = "בחירת עיר מגורים מקדמת את התחנות, הרחובות והקווים מהעיר שלך לראש רשימת תוצאות החיפוש, מבלי להסתיר אף תוצאה אחרת.",
+                    text = stringResource(R.string.settings_home_city_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -928,12 +971,12 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "עיר מגורים נוכחית:",
+                                text = stringResource(R.string.settings_current_home_city),
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = homeCity.ifBlank { "לא נבחרה עיר מגורים" },
+                                text = homeCity.ifBlank { stringResource(R.string.settings_no_home_city_selected) },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.5.sp,
                                 color = if (homeCity.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
@@ -948,7 +991,7 @@ fun SettingsScreen(
                                     onSettingsChanged()
                                 }
                             ) {
-                                Text("נקה", fontSize = 12.sp)
+                                Text(stringResource(R.string.common_clear), fontSize = 12.sp)
                             }
                         }
                     }
@@ -962,7 +1005,10 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (homeCity.isBlank()) "בחר עיר מגורים" else "שנה עיר מגורים")
+                    Text(
+                        if (homeCity.isBlank()) stringResource(R.string.settings_choose_home_city)
+                        else stringResource(R.string.settings_change_home_city)
+                    )
                 }
             }
         }
@@ -980,7 +1026,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "התראות בנסיעה",
+                    text = stringResource(R.string.settings_trip_alerts_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -993,12 +1039,12 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "התראה לפני תחנת ירידה",
+                            text = stringResource(R.string.settings_alight_alert_title),
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "מתריע בקרבת תחנת היעד (במכשירים הכוללים רכיב מיקום GPS פעיל)",
+                            text = stringResource(R.string.settings_alight_alert_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1019,13 +1065,13 @@ fun SettingsScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                         Text(
-                            text = "סוג ההתראה:",
+                            text = stringResource(R.string.settings_alert_type_label),
                             fontWeight = FontWeight.Medium,
                             fontSize = 13.sp
                         )
 
                         CompactSegmentedBar(
-                            items = AlightAlertType.entries.map { it to it.title },
+                            items = AlightAlertType.entries.map { it to stringResource(it.titleRes) },
                             selected = alightAlertType,
                             onSelect = { chosenType ->
                                 alightAlertType = chosenType
@@ -1037,7 +1083,7 @@ fun SettingsScreen(
                         AnimatedVisibility(visible = alightAlertType != AlightAlertType.VIBRATE) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "צליל התראה נבחר: $alightRingtoneTitle",
+                                    text = stringResource(R.string.settings_selected_ringtone, alightRingtoneTitle),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -1046,7 +1092,10 @@ fun SettingsScreen(
                                     onClick = {
                                         val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
                                             putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
-                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "בחר צליל התראה")
+                                            putExtra(
+                                                RingtoneManager.EXTRA_RINGTONE_TITLE,
+                                                context.getString(R.string.settings_choose_ringtone_dialog_title)
+                                            )
                                             putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                                             putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
                                             val existingUri = alightRingtoneUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
@@ -1058,13 +1107,13 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("🔔 בחירת צליל התראה מהמכשיר", fontSize = 12.5.sp)
+                                    Text(stringResource(R.string.settings_choose_ringtone_btn), fontSize = 12.5.sp)
                                 }
                             }
                         }
 
                         Text(
-                            text = "הערה: ההעדפות נשמרות כאן. הפעלת המעקב והתראה בזמן נסיעה תתווסף בשלב הפיתוח הבא.",
+                            text = stringResource(R.string.settings_alert_future_note),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.outline
                         )
@@ -1147,7 +1196,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = theme.title,
+                                text = stringResource(theme.titleRes),
                                 fontSize = 11.sp,
                                 lineHeight = 13.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
@@ -1161,7 +1210,7 @@ fun SettingsScreen(
 
                 // צבע רקע כללי של האפליקציה (מחוץ לכרטיסיות)
                 Text(
-                    text = "צבע רקע של האפליקציה (מחוץ לחלוניות):",
+                    text = stringResource(R.string.settings_app_background_color_label),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
@@ -1205,7 +1254,7 @@ fun SettingsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = bg.title,
+                                        text = stringResource(bg.titleRes),
                                         fontSize = 11.sp,
                                         lineHeight = 13.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
@@ -1221,7 +1270,7 @@ fun SettingsScreen(
 
                 // בחירת גודל טקסט (ברירת מחדל = גודל המכשיר)
                 Text(
-                    text = "גודל טקסט",
+                    text = stringResource(R.string.settings_font_scale_label),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
@@ -1239,13 +1288,13 @@ fun SettingsScreen(
 
                 // צפיפות תצוגה
                 Text(
-                    text = "צפיפות תצוגה בכרטיסיות",
+                    text = stringResource(R.string.settings_density_label),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp
                 )
 
                 CompactSegmentedBar(
-                    items = AppDensityMode.entries.map { it to it.title },
+                    items = AppDensityMode.entries.map { it to stringResource(it.titleRes) },
                     selected = densityMode,
                     onSelect = { mode ->
                         densityMode = mode
@@ -1262,12 +1311,12 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "מצב ניגודיות גבוהה",
+                            text = stringResource(R.string.settings_high_contrast_title),
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "מחדד מסגרות וניגודיות לקריאה נוחה באור יום חזק",
+                            text = stringResource(R.string.settings_high_contrast_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
