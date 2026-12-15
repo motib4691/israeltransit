@@ -1,9 +1,9 @@
-
 package il.co.israeltransit.offline.database
 
 import android.content.Context
 import android.os.Environment
 import android.os.StatFs
+import il.co.israeltransit.offline.R
 import java.io.File
 
 class TransitStorage(context: Context) {
@@ -39,7 +39,7 @@ class TransitStorage(context: Context) {
         if (internal.exists() || internal.mkdirs()) {
             locations += createLocation(
                 internal,
-                "האחסון הפנימי",
+                appContext.getString(R.string.storage_internal),
                 false
             )
         }
@@ -67,7 +67,7 @@ class TransitStorage(context: Context) {
 
                     val location = createLocation(
                         directory,
-                        "כרטיס זיכרון חיצוני",
+                        appContext.getString(R.string.storage_external_sd),
                         true
                     )
 
@@ -158,7 +158,7 @@ class TransitStorage(context: Context) {
     }
 
     fun getSelectedLocationLabel(): String =
-        getSelectedLocation()?.label ?: "מיקום האחסון שנבחר אינו זמין"
+        getSelectedLocation()?.label ?: appContext.getString(R.string.storage_location_unavailable)
 
     fun isExternalStorageSelected(): Boolean =
         getSelectedLocation()?.removable == true
