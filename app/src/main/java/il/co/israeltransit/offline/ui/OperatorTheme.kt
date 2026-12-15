@@ -1,6 +1,7 @@
 // app/src/main/java/il/co/israeltransit/offline/ui/OperatorTheme.kt
 package il.co.israeltransit.offline.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -38,6 +39,11 @@ import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitRepository
 
+data class OperatorFilterOption(
+    val dbFilter: String,
+    @StringRes val labelRes: Int
+)
+
 object OperatorTheme {
 
     const val ICON_ROUTE_FROM = "📍"
@@ -50,23 +56,23 @@ object OperatorTheme {
      * רשימת כל מפעילי התחבורה הציבורית בישראל לבחירה מהירה בסינון
      */
     val ALL_OPERATORS = listOf(
-        "אגד",
-        "דן",
-        "מטרופולין",
-        "קווים",
-        "אלקטרה אפיקים",
-        "סופרבוס",
-        "תנופה",
-        "רכבת ישראל",
-        "כפיר (רכבת קלה ירושלים)",
-        "דנקל (תבל מטרו ת\"א)",
-        "דן בדרום",
-        "דן באר שבע",
-        "בית שמש אקספרס",
-        "נתיב אקספרס",
-        "גלים",
-        "ש.א.מ (נצרת)",
-        "נסיעות ותיירות נצרת"
+        OperatorFilterOption("אגד", R.string.op_egged),
+        OperatorFilterOption("דן", R.string.op_dan),
+        OperatorFilterOption("מטרופולין", R.string.op_metropoline),
+        OperatorFilterOption("קווים", R.string.op_kavim),
+        OperatorFilterOption("אלקטרה אפיקים", R.string.op_electra_afikim),
+        OperatorFilterOption("סופרבוס", R.string.op_superbus),
+        OperatorFilterOption("תנופה", R.string.op_tnufa),
+        OperatorFilterOption("רכבת ישראל", R.string.op_israel_railways),
+        OperatorFilterOption("כפיר (רכבת קלה ירושלים)", R.string.op_kfir),
+        OperatorFilterOption("דנקל (תבל מטרו ת\"א)", R.string.op_dankal),
+        OperatorFilterOption("דן בדרום", R.string.op_dan_darom),
+        OperatorFilterOption("דן באר שבע", R.string.op_dan_beersheba),
+        OperatorFilterOption("בית שמש אקספרס", R.string.op_beit_shemesh_express),
+        OperatorFilterOption("נתיב אקספרס", R.string.op_nateev_express),
+        OperatorFilterOption("גלים", R.string.op_galim),
+        OperatorFilterOption("ש.א.מ (נצרת)", R.string.op_sham_nazareth),
+        OperatorFilterOption("נסיעות ותיירות נצרת", R.string.op_nazareth_tourism)
     )
 
     fun getOperatorColor(agencyName: String): Color {
@@ -140,7 +146,7 @@ object OperatorTheme {
     }
 
     /**
-     * צובע את התווים 'מ-' בירוק ואת 'ל-' באדום בתחנות העלייה והירידה, ללא שינוי יתר הטקסט.
+     * צובע את התווים 'מ-' בירוק ואת 'ל-' באדום (וכן From / To באנגלית) בתחנות העלייה והירידה, ללא שינוי יתר הטקסט.
      */
     fun buildFromToAnnotatedText(text: String): AnnotatedString {
         return buildAnnotatedString {
@@ -164,6 +170,28 @@ object OperatorTheme {
                             continue
                         }
                     }
+                }
+                if (atBoundary && i + 4 < text.length &&
+                    text.regionMatches(i, "from", 0, 4, ignoreCase = true) &&
+                    (text[i + 4] == ':' || text[i + 4].isWhitespace())
+                ) {
+                    val tokenLen = if (text[i + 4] == ':') 5 else 4
+                    withStyle(SpanStyle(color = COLOR_FROM_PREFIX, fontWeight = FontWeight.Bold)) {
+                        append(text.substring(i, i + tokenLen))
+                    }
+                    i += tokenLen
+                    continue
+                }
+                if (atBoundary && i + 2 < text.length &&
+                    text.regionMatches(i, "to", 0, 2, ignoreCase = true) &&
+                    (text[i + 2] == ':' || text[i + 2].isWhitespace())
+                ) {
+                    val tokenLen = if (text[i + 2] == ':') 3 else 2
+                    withStyle(SpanStyle(color = COLOR_TO_PREFIX, fontWeight = FontWeight.Bold)) {
+                        append(text.substring(i, i + tokenLen))
+                    }
+                    i += tokenLen
+                    continue
                 }
                 append(text[i])
                 i++
