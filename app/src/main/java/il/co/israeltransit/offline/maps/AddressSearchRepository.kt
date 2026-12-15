@@ -2,12 +2,14 @@ package il.co.israeltransit.offline.maps
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitRepository
 import kotlin.math.cos
 
 class AddressSearchRepository(context: Context) {
 
-    private val mapStorage = OfflineMapStorage(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val mapStorage = OfflineMapStorage(appContext)
 
     enum class ResultKind {
         CITY,
@@ -21,14 +23,15 @@ class AddressSearchRepository(context: Context) {
         val subtitle: String,
         val latitude: Double,
         val longitude: Double,
-        val kind: ResultKind
+        val kind: ResultKind,
+        val placeKind: String = "",
+        val cityName: String = ""
     )
 
     private class IndexedPlace(
         val name: String,
         val kindStr: String,
         val kindPriority: Int,
-        val subtitle: String,
         val isCity: Boolean,
         val isTransitStation: Boolean,
         val lat: Double,
@@ -88,6 +91,26 @@ class AddressSearchRepository(context: Context) {
 
         @Volatile
         private var cachedIndex: AddressSearchIndex? = null
+    }
+
+    private fun placeSubtitle(kindStr: String): String {
+        val resId = when (kindStr) {
+            "city" -> R.string.place_kind_city
+            "town" -> R.string.place_kind_town
+            "village" -> R.string.place_kind_village
+            "suburb", "quarter", "neighbourhood" -> R.string.place_kind_neighbourhood
+            "hospital" -> R.string.place_kind_hospital
+            "university" -> R.string.place_kind_university
+            "mall" -> R.string.place_kind_mall
+            "airport" -> R.string.place_kind_airport
+            "train_station" -> R.string.place_kind_train_station
+            "bus_station" -> R.string.place_kind_bus_station
+            "parking" -> R.string.place_kind_parking
+            "park" -> R.string.place_kind_park
+            "poi" -> R.string.place_kind_poi
+            else -> R.string.place_kind_other
+        }
+        return appContext.getString(resId)
     }
 
     private fun openReadOnly(): SQLiteDatabase? {
@@ -257,22 +280,6 @@ class AddressSearchRepository(context: Context) {
                     "village" -> 11
                     else -> 12
                 }
-                val subtitle = when (kindStr) {
-                    "city" -> "עיר"
-                    "town" -> "עיר / יישוב"
-                    "village" -> "יישוב / כפר"
-                    "suburb", "quarter", "neighbourhood" -> "שכונה / רובע"
-                    "hospital" -> "בית חולים / מרכז רפואי"
-                    "university" -> "אוניברסיטה / מכללה"
-                    "mall" -> "קניון / מרכז קניות"
-                    "airport" -> "שדה תעופה"
-                    "train_station" -> "תחנת רכבת"
-                    "bus_station" -> "מסוף / תחנה מרכזית"
-                    "parking" -> "חניון חנה וסע"
-                    "park" -> "פארק / שמורת טבע"
-                    "poi" -> "מוזיאון / אתר מרכזי"
-                    else -> "אתר / שכונה"
-                }
 
                 if (isCity) {
                     if (cityNamesSeen.add(name)) {
@@ -284,10 +291,12 @@ class AddressSearchRepository(context: Context) {
                             citiesWithCoords.add(
                                 AddressResult(
                                     title = name,
-                                    subtitle = subtitle,
+                                    subtitle = "",
                                     latitude = lat,
                                     longitude = lon,
-                                    kind = ResultKind.CITY
+                                    kind = ResultKind.CITY,
+                                    placeKind = kindStr,
+                                    cityName = name
                                 )
                             )
                         }
@@ -313,7 +322,6 @@ class AddressSearchRepository(context: Context) {
                         name = name,
                         kindStr = kindStr,
                         kindPriority = kindPriority,
-                        subtitle = subtitle,
                         isCity = isCity,
                         isTransitStation = isTransitStation,
                         lat = lat,
@@ -490,7 +498,9 @@ class AddressSearchRepository(context: Context) {
     fun getCitiesWithCoordinates(limit: Int = 1500): List<AddressResult> {
         val index = getOrLoadIndex()
         if (index != null) {
-            return index.citiesWithCoords.take(limit.coerceIn(1, 5000))
+            return index.citiesWithCoords
+                .take(limit.coerceIn(1, 5000))
+                .map { it.copy(subtitle = placeSubtitle(it.placeKind)) }
         }
         val db = openReadOnly() ?: return emptyList()
         return try {
@@ -518,18 +528,15 @@ class AddressSearchRepository(context: Context) {
                     if (!lat.isFinite() || !lon.isFinite() || (lat == 0.0 && lon == 0.0)) continue
                     val key = TransitRepository.normalizePunctuationRaw(name)
                     if (!seen.add(key)) continue
-                    val subtitle = when (kind) {
-                        "city" -> "עיר"
-                        "town" -> "עיר / יישוב"
-                        else -> "יישוב / כפר"
-                    }
                     list.add(
                         AddressResult(
                             title = name,
-                            subtitle = subtitle,
+                            subtitle = placeSubtitle(kind),
                             latitude = lat,
                             longitude = lon,
-                            kind = ResultKind.CITY
+                            kind = ResultKind.CITY,
+                            placeKind = kind,
+                            cityName = name
                         )
                     )
                 }
@@ -807,10 +814,11 @@ class AddressSearchRepository(context: Context) {
                                     results.add(
                                         AddressResult(
                                             title = "$street $house",
-                                            subtitle = city.ifBlank { "כתובת" },
+                                            subtitle = city.ifBlank { appContext.getString(R.string.address_kind_address) },
                                             latitude = lat,
                                             longitude = lon,
-                                            kind = ResultKind.ADDRESS
+                                            kind = ResultKind.ADDRESS,
+                                            cityName = city
                                         )
                                     )
                                 }
@@ -865,10 +873,12 @@ class AddressSearchRepository(context: Context) {
                         results.add(
                             AddressResult(
                                 title = place.name,
-                                subtitle = place.subtitle,
+                                subtitle = placeSubtitle(place.kindStr),
                                 latitude = place.lat,
                                 longitude = place.lon,
-                                kind = if (place.isCity) ResultKind.CITY else ResultKind.PLACE
+                                kind = if (place.isCity) ResultKind.CITY else ResultKind.PLACE,
+                                placeKind = place.kindStr,
+                                cityName = if (place.isCity) place.name else ""
                             )
                         )
                     }
@@ -887,10 +897,15 @@ class AddressSearchRepository(context: Context) {
                 results.add(
                     AddressResult(
                         title = street.streetName,
-                        subtitle = if (street.city.isNotBlank()) "רחוב • ${street.city}" else "רחוב",
+                        subtitle = if (street.city.isNotBlank()) {
+                            appContext.getString(R.string.address_kind_street_in_city, street.city)
+                        } else {
+                            appContext.getString(R.string.address_kind_street)
+                        },
                         latitude = street.lat,
                         longitude = street.lon,
-                        kind = ResultKind.STREET
+                        kind = ResultKind.STREET,
+                        cityName = street.city
                     )
                 )
             }
@@ -913,10 +928,15 @@ class AddressSearchRepository(context: Context) {
                         results.add(
                             AddressResult(
                                 title = street.streetName,
-                                subtitle = if (street.city.isNotBlank()) "רחוב • ${street.city}" else "רחוב",
+                                subtitle = if (street.city.isNotBlank()) {
+                                    appContext.getString(R.string.address_kind_street_in_city, street.city)
+                                } else {
+                                    appContext.getString(R.string.address_kind_street)
+                                },
                                 latitude = street.lat,
                                 longitude = street.lon,
-                                kind = ResultKind.STREET
+                                kind = ResultKind.STREET,
+                                cityName = street.city
                             )
                         )
                     }
@@ -938,8 +958,8 @@ class AddressSearchRepository(context: Context) {
                     } else {
                         val cityPart = when (item.kind) {
                             ResultKind.CITY -> item.title
-                            ResultKind.STREET -> item.subtitle.removePrefix("רחוב • ").trim()
-                            ResultKind.ADDRESS -> item.subtitle
+                            ResultKind.STREET -> item.cityName
+                            ResultKind.ADDRESS -> item.cityName
                             ResultKind.PLACE -> ""
                         }
                         if (cityPart.isNotEmpty() && TransitRepository.citiesMatch(cityPart, preferredCity)) 0 else 1
@@ -1123,7 +1143,7 @@ class AddressSearchRepository(context: Context) {
                 }
             }
 
-            return bestSettlement?.let { "סמוך ל$it" }
+            return bestSettlement?.let { appContext.getString(R.string.address_near_settlement, it) }
         } catch (_: Exception) {
             return null
         } finally {
