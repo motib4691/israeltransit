@@ -2,9 +2,15 @@
 package il.co.israeltransit.offline
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import java.time.Instant
 import java.time.ZoneId
+
+enum class AppLanguage(val languageTag: String, @StringRes val titleRes: Int) {
+    HEBREW("he", R.string.settings_language_hebrew),
+    ENGLISH("en", R.string.settings_language_english)
+}
 
 enum class AppThemeMode {
     SYSTEM,
@@ -18,53 +24,56 @@ enum class TransitModePreference {
     BUS_ONLY
 }
 
-enum class RouteSortPreference(val title: String, val description: String) {
-    DEFAULT("ברירת מחדל", "איזון בין הגעה מוקדמת, מיעוט החלפות והליכה קצרה"),
-    EARLIEST_ARRIVAL("מגיע ראשון", "המסלולים שמגיעים ליעד בשעה המוקדמת ביותר"),
-    FASTEST("המהיר ביותר", "המסלולים עם משך הנסיעה הקצר ביותר"),
-    DIRECT("ישיר", "עדיפות למסלולים עם כמה שפחות החלפות")
+enum class RouteSortPreference(
+    @StringRes val titleRes: Int,
+    @StringRes val descriptionRes: Int
+) {
+    DEFAULT(R.string.sort_pref_default_title, R.string.sort_pref_default_desc),
+    EARLIEST_ARRIVAL(R.string.sort_pref_earliest_title, R.string.sort_pref_earliest_desc),
+    FASTEST(R.string.sort_pref_fastest_title, R.string.sort_pref_fastest_desc),
+    DIRECT(R.string.sort_pref_direct_title, R.string.sort_pref_direct_desc)
 }
 
-enum class AppFontScale(val title: String, val scale: Float?) {
-    DEVICE_DEFAULT("ברירת מחדל (המכשיר)", null),
-    SMALL("קטן", 0.88f),
-    NORMAL("רגיל", 1.0f),
-    LARGE("גדול", 1.15f),
-    EXTRA_LARGE("גדול מאוד", 1.30f)
+enum class AppFontScale(@StringRes val titleRes: Int, val scale: Float?) {
+    DEVICE_DEFAULT(R.string.font_scale_default, null),
+    SMALL(R.string.font_scale_small, 0.88f),
+    NORMAL(R.string.font_scale_normal, 1.0f),
+    LARGE(R.string.font_scale_large, 1.15f),
+    EXTRA_LARGE(R.string.font_scale_extra_large, 1.30f)
 }
 
 enum class AppBackgroundColor(
-    val title: String,
+    @StringRes val titleRes: Int,
     val lightColor: Color?,
     val darkColor: Color?
 ) {
-    DEFAULT("ברירת מחדל", null, null),
-    SOFT_GREEN("ירוק רך", Color(0xFFE3F6E8), Color(0xFF0E2115)),
-    SOFT_BLUE("כחול רך", Color(0xFFE3EFFD), Color(0xFF0E1B2E)),
-    WARM_CREAM("שמנת חם", Color(0xFFF8F2E4), Color(0xFF1F1A11)),
-    CLEAN_GRAY("אפור נקי", Color(0xFFECEFF4), Color(0xFF141820)),
-    SOFT_PURPLE("סגול רך", Color(0xFFEEEAF9), Color(0xFF191428)),
-    STRONG_GREEN("ירוק חזק", Color(0xFFA5DFB6), Color(0xFF082E17)),
-    STRONG_BLUE("כחול חזק", Color(0xFFA8CEFA), Color(0xFF092246)),
-    STRONG_GOLD("צהוב חם", Color(0xFFF3D58A), Color(0xFF2D2106)),
-    STRONG_PURPLE("סגול חזק", Color(0xFFC8B9F6), Color(0xFF201342)),
-    STRONG_ROSE("ורוד עמוק", Color(0xFFF4B6C2), Color(0xFF33111A)),
-    STRONG_SLATE("אפור כהה", Color(0xFFB8C2CE), Color(0xFF06090F))
+    DEFAULT(R.string.bg_color_default, null, null),
+    SOFT_GREEN(R.string.bg_color_soft_green, Color(0xFFE3F6E8), Color(0xFF0E2115)),
+    SOFT_BLUE(R.string.bg_color_soft_blue, Color(0xFFE3EFFD), Color(0xFF0E1B2E)),
+    WARM_CREAM(R.string.bg_color_warm_cream, Color(0xFFF8F2E4), Color(0xFF1F1A11)),
+    CLEAN_GRAY(R.string.bg_color_clean_gray, Color(0xFFECEFF4), Color(0xFF141820)),
+    SOFT_PURPLE(R.string.bg_color_soft_purple, Color(0xFFEEEAF9), Color(0xFF191428)),
+    STRONG_GREEN(R.string.bg_color_strong_green, Color(0xFFA5DFB6), Color(0xFF082E17)),
+    STRONG_BLUE(R.string.bg_color_strong_blue, Color(0xFFA8CEFA), Color(0xFF092246)),
+    STRONG_GOLD(R.string.bg_color_strong_gold, Color(0xFFF3D58A), Color(0xFF2D2106)),
+    STRONG_PURPLE(R.string.bg_color_strong_purple, Color(0xFFC8B9F6), Color(0xFF201342)),
+    STRONG_ROSE(R.string.bg_color_strong_rose, Color(0xFFF4B6C2), Color(0xFF33111A)),
+    STRONG_SLATE(R.string.bg_color_strong_slate, Color(0xFFB8C2CE), Color(0xFF06090F))
 }
 
-enum class AppDensityMode(val title: String) {
-    COMFORTABLE("מרווחת (רגילה)"),
-    COMPACT("קומפקטית")
+enum class AppDensityMode(@StringRes val titleRes: Int) {
+    COMFORTABLE(R.string.density_comfortable),
+    COMPACT(R.string.density_compact)
 }
 
-enum class AlightAlertType(val title: String) {
-    VIBRATE("רטט בלבד"),
-    SOUND("צליל בלבד"),
-    SOUND_AND_VIBRATE("צליל ורטט")
+enum class AlightAlertType(@StringRes val titleRes: Int) {
+    VIBRATE(R.string.alert_type_vibrate),
+    SOUND(R.string.alert_type_sound),
+    SOUND_AND_VIBRATE(R.string.alert_type_sound_and_vibrate)
 }
 
 enum class AppColorTheme(
-    val title: String,
+    @StringRes val titleRes: Int,
     val primary: Color,
     val secondary: Color,
     val backgroundLight: Color = Color(0xFFF1F5F9),
@@ -77,7 +86,7 @@ enum class AppColorTheme(
     val accentSoftDark: Color = Color(0xFF263238)
 ) {
     BLUE(
-        title = "כחול תחבורה",
+        titleRes = R.string.color_theme_blue,
         primary = Color(0xFF1565C0),
         secondary = Color(0xFF00897B),
         backgroundLight = Color(0xFFF0F4F8),
@@ -90,7 +99,7 @@ enum class AppColorTheme(
         accentSoftDark = Color(0xFF1E3A5F)
     ),
     TEAL(
-        title = "טורקיז ירוק",
+        titleRes = R.string.color_theme_teal,
         primary = Color(0xFF00796B),
         secondary = Color(0xFF0288D1),
         backgroundLight = Color(0xFFF0F7F6),
@@ -103,7 +112,7 @@ enum class AppColorTheme(
         accentSoftDark = Color(0xFF194D44)
     ),
     INDIGO(
-        title = "אינדיגו עמוק",
+        titleRes = R.string.color_theme_indigo,
         primary = Color(0xFF3F51B5),
         secondary = Color(0xFF7E57C2),
         backgroundLight = Color(0xFFF3F3FA),
@@ -116,7 +125,7 @@ enum class AppColorTheme(
         accentSoftDark = Color(0xFF282B54)
     ),
     AMBER(
-        title = "כתום חם",
+        titleRes = R.string.color_theme_amber,
         primary = Color(0xFFD97706),
         secondary = Color(0xFFB45309),
         backgroundLight = Color(0xFFFDF8F3),
@@ -140,13 +149,16 @@ data class ClockChangeAlert(
 
 class TransitSettings(context: Context) {
 
-    private val preferences = context.getSharedPreferences(
+    private val appContext = context.applicationContext
+
+    private val preferences = appContext.getSharedPreferences(
         PREFERENCES_NAME,
         Context.MODE_PRIVATE
     )
 
     companion object {
         private const val PREFERENCES_NAME = "israel_transit_settings"
+        private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_MAX_TRANSFERS = "max_transfers"
         private const val KEY_MIN_TRANSFER_MINUTES = "min_transfer_minutes"
         private const val KEY_MAX_TRANSFER_WAIT_ENABLED = "max_transfer_wait_enabled"
@@ -173,6 +185,13 @@ class TransitSettings(context: Context) {
         const val DEFAULT_MAX_TRANSFER_WAIT_MINUTES = 0
         const val DEFAULT_ALLOW_WALKING_TRANSFERS = true
     }
+
+    var appLanguage: AppLanguage
+        get() {
+            val name = preferences.getString(KEY_APP_LANGUAGE, AppLanguage.HEBREW.name)
+            return try { AppLanguage.valueOf(name ?: AppLanguage.HEBREW.name) } catch (_: Exception) { AppLanguage.HEBREW }
+        }
+        set(value) { preferences.edit().putString(KEY_APP_LANGUAGE, value.name).apply() }
 
     var maxTransfers: Int
         get() = preferences.getInt(KEY_MAX_TRANSFERS, DEFAULT_MAX_TRANSFERS).coerceIn(0, 5)
@@ -242,7 +261,10 @@ class TransitSettings(context: Context) {
         set(value) { preferences.edit().putString(KEY_ALIGHT_RINGTONE_URI, value).apply() }
 
     var alightAlertRingtoneTitle: String
-        get() = preferences.getString(KEY_ALIGHT_RINGTONE_TITLE, "צליל התראה ברירת מחדל") ?: "צליל התראה ברירת מחדל"
+        get() {
+            val defaultTitle = appContext.getString(R.string.settings_default_ringtone_title)
+            return preferences.getString(KEY_ALIGHT_RINGTONE_TITLE, defaultTitle) ?: defaultTitle
+        }
         set(value) { preferences.edit().putString(KEY_ALIGHT_RINGTONE_TITLE, value).apply() }
 
     var themeMode: AppThemeMode
@@ -319,9 +341,12 @@ class TransitSettings(context: Context) {
                     return null
                 }
 
-                val title = if (isSummer) "תזכורת: מעבר לשעון קיץ בישראל" else "תזכורת: מעבר לשעון חורף בישראל"
-                val clockName = if (isSummer) "שעון קיץ" else "שעון חורף"
-                val message = "חל מעבר ל$clockName בישראל. מאגר הנתונים במכשיר עודכן לפני החלפת השעון, ולכן ייתכנו אי-דיוקים בלוחות הזמנים של הקווים. מומלץ לייבא קובץ נתונים מעודכן במסך 'עדכון נתונים'."
+                val title = appContext.getString(
+                    if (isSummer) R.string.clock_change_summer_title else R.string.clock_change_winter_title
+                )
+                val message = appContext.getString(
+                    if (isSummer) R.string.clock_change_summer_message else R.string.clock_change_winter_message
+                )
 
                 ClockChangeAlert(
                     transitionId = transitionId,
