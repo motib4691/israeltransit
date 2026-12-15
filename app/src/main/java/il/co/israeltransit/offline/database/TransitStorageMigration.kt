@@ -3,6 +3,7 @@ package il.co.israeltransit.offline.database
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.StatFs
+import il.co.israeltransit.offline.R
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -40,16 +41,16 @@ class TransitStorageMigration(context: Context) {
         onProgress: ((Int, String) -> Unit)? = null
     ): MigrationResult {
         val sourceLocation = storage.getSelectedLocation()
-            ?: return failure("לא ניתן לזהות את מיקום האחסון הנוכחי")
+            ?: return failure(appContext.getString(R.string.migration_cannot_identify_source))
 
         val targetLocation = storage.availableLocations()
             .firstOrNull { it.id == locationId }
-            ?: return failure("מיקום האחסון שנבחר אינו זמין")
+            ?: return failure(appContext.getString(R.string.storage_location_unavailable))
 
         if (sourceLocation.id == targetLocation.id) {
             return MigrationResult(
                 true,
-                "הקבצים כבר נמצאים במיקום שנבחר"
+                appContext.getString(R.string.migration_already_in_location)
             )
         }
 
@@ -73,14 +74,14 @@ class TransitStorageMigration(context: Context) {
         val graphHopperExists = sourceGraphHopper.isDirectory && !(sourceGraphHopper.listFiles().isNullOrEmpty())
 
         if (!databaseExists && !targetDatabase.isFile && !mapExists && !targetMap.isFile) {
-            return failure("לא נמצאו מאגר תחבורה או קבצי מפה תקינים להעברה")
+            return failure(appContext.getString(R.string.migration_no_valid_files_to_move))
         }
 
         return try {
-            onProgress?.invoke(2, "בודק תקינות קבצים לפני העברה... (2%)")
+            onProgress?.invoke(2, appContext.getString(R.string.migration_checking_files_progress))
 
             if (!targetDirectory.exists() && !targetDirectory.mkdirs()) {
-                error("לא ניתן ליצור תיקייה במיקום החדש")
+                error(appContext.getString(R.string.migration_cannot_create_target_dir))
             }
 
             if (databaseExists) {
@@ -144,7 +145,7 @@ class TransitStorageMigration(context: Context) {
             }
 
             if (assets.isEmpty()) {
-                return failure("לא נמצאו קבצים להעברה")
+                return failure(appContext.getString(R.string.migration_no_files_found))
             }
 
             val totalCopyBytes = assets.sumOf {
@@ -158,19 +159,21 @@ class TransitStorageMigration(context: Context) {
             ).availableBytes
 
             if (availableBytes < requiredBytes) {
-                error("אין מספיק מקום פנוי להעברת כל הקבצים למיקום החדש")
+                error(appContext.getString(R.string.migration_insufficient_space))
             }
 
             for (asset in assets) {
                 if (asset.backup.exists()) {
                     error(
-                        "נמצא קובץ גיבוי קודם: ${asset.backup.name}. " +
-                            "לא נמחק קובץ זה באופן אוטומטי"
+                        appContext.getString(
+                            R.string.migration_existing_backup_found,
+                            asset.backup.name
+                        )
                     )
                 }
 
                 if (asset.temporary.exists() && !deleteRecursively(asset.temporary)) {
-                    error("לא ניתן לנקות קובץ העברה זמני")
+                    error(appContext.getString(R.string.migration_cannot_clean_temp))
                 }
             }
 
@@ -184,7 +187,7 @@ class TransitStorageMigration(context: Context) {
                     val pct = (5 + ((copiedSoFar * 80L) / totalCopyBytes).toInt()).coerceIn(5, 85)
                     if (pct != lastReportedPct) {
                         lastReportedPct = pct
-                        onProgress.invoke(pct, "מעתיק קבצים למיקום החדש... ($pct%)")
+                        onProgress.invoke(pct, appContext.getString(R.string.migration_copying_progress, pct))
                     }
                 }
             }
@@ -198,7 +201,7 @@ class TransitStorageMigration(context: Context) {
                         check(
                             calculateSize(asset.temporary) == calculateSize(asset.source)
                         ) {
-                            "גודל התיקייה שהועתקה אינו תואם למקור"
+                            appContext.getString(R.string.migration_dir_size_mismatch)
                         }
                     } else {
                         copyFile(asset.source, asset.temporary, reportCopyBytes)
@@ -206,12 +209,12 @@ class TransitStorageMigration(context: Context) {
                         check(
                             asset.temporary.length() == asset.source.length()
                         ) {
-                            "גודל הקובץ שהועתק אינו תואם למקור"
+                            appContext.getString(R.string.migration_file_size_mismatch)
                         }
                     }
                 }
 
-                onProgress?.invoke(88, "מאמת ומתקין את הקבצים במיקום החדש... (88%)")
+                onProgress?.invoke(88, appContext.getString(R.string.migration_verifying_installing_progress))
 
                 // Preserve existing target files before installing replacements.
                 for (asset in assets) {
@@ -219,22 +222,22 @@ class TransitStorageMigration(context: Context) {
                         check(
                             if (asset.isDirectory) asset.target.isDirectory else asset.target.isFile
                         ) {
-                            "היעד הקיים אינו תקין"
+                            appContext.getString(R.string.migration_existing_target_invalid)
                         }
 
                         check(asset.target.renameTo(asset.backup)) {
-                            "לא ניתן לשמור זמנית את הנתונים הקיימים"
+                            appContext.getString(R.string.migration_cannot_backup_existing)
                         }
                     }
 
                     check(asset.temporary.renameTo(asset.target)) {
-                        "לא ניתן להתקין את הקובץ במיקום החדש"
+                        appContext.getString(R.string.migration_cannot_install_file)
                     }
 
                     installed += asset
                 }
 
-                onProgress?.invoke(94, "מאמת את תקינות המיקום החדש... (94%)")
+                onProgress?.invoke(94, appContext.getString(R.string.migration_verifying_location_progress))
 
                 // Validate the complete destination before selecting it.
                 for (asset in assets) {
@@ -242,7 +245,7 @@ class TransitStorageMigration(context: Context) {
                 }
 
                 check(storage.selectLocation(locationId)) {
-                    "לא ניתן לשמור את מיקום האחסון החדש"
+                    appContext.getString(R.string.migration_cannot_save_location)
                 }
             } catch (exception: Exception) {
                 // Restore the old selection and destination files.
@@ -270,7 +273,7 @@ class TransitStorageMigration(context: Context) {
                 throw exception
             }
 
-            onProgress?.invoke(97, "מנקה קבצים ישנים... (97%)")
+            onProgress?.invoke(97, appContext.getString(R.string.migration_cleaning_old_progress))
 
             // The new location is active and all destination files were validated.
             // Only now remove the old source files.
@@ -286,12 +289,13 @@ class TransitStorageMigration(context: Context) {
             }
 
             if (undeletedSources.isNotEmpty()) {
-                onProgress?.invoke(100, "ההעברה הושלמה (100%)")
+                onProgress?.invoke(100, appContext.getString(R.string.migration_completed_progress))
                 return MigrationResult(
                     true,
-                    "הקבצים החדשים הותקנו ואומתו, והמיקום החדש פעיל. " +
-                        "לא ניתן היה למחוק את קובצי המקור הישנים: " +
+                    appContext.getString(
+                        R.string.migration_completed_undeleted_sources,
                         undeletedSources.joinToString()
+                    )
                 )
             }
 
@@ -305,25 +309,27 @@ class TransitStorageMigration(context: Context) {
             }
 
             if (undeletedBackups.isNotEmpty()) {
-                onProgress?.invoke(100, "ההעברה הושלמה (100%)")
+                onProgress?.invoke(100, appContext.getString(R.string.migration_completed_progress))
                 return MigrationResult(
                     true,
-                    "ההעברה הושלמה והמקור נמחק. " +
-                        "נותרו קובצי גיבוי זמניים במיקום החדש: " +
+                    appContext.getString(
+                        R.string.migration_completed_undeleted_backups,
                         undeletedBackups.joinToString()
+                    )
                 )
             }
 
-            onProgress?.invoke(100, "ההעברה הושלמה בהצלחה! (100%)")
+            onProgress?.invoke(100, appContext.getString(R.string.migration_completed_success_progress))
             MigrationResult(
                 true,
-                "ההעברה הושלמה. מאגר התחבורה, המפה וקובצי הניווט הועברו, " +
-                    "אומתו והעותקים הישנים נמחקו."
+                appContext.getString(R.string.migration_completed_success_message)
             )
         } catch (exception: Exception) {
             failure(
-                "העברת האחסון נכשלה: " +
-                    (exception.message ?: "שגיאה לא ידועה")
+                appContext.getString(
+                    R.string.migration_failed,
+                    exception.message ?: appContext.getString(R.string.common_unknown_error)
+                )
             )
         }
     }
@@ -377,9 +383,9 @@ class TransitStorageMigration(context: Context) {
         destination: File,
         onBytesCopied: (Int) -> Unit
     ) {
-        check(source.isDirectory) { "תיקיית המקור אינה תקינה" }
+        check(source.isDirectory) { appContext.getString(R.string.migration_invalid_source_dir) }
         if (!destination.exists() && !destination.mkdirs()) {
-            error("לא ניתן ליצור תיקיית יעד זמנית")
+            error(appContext.getString(R.string.migration_cannot_create_temp_dir))
         }
         source.listFiles()?.forEach { child ->
             val targetChild = File(destination, child.name)
@@ -411,23 +417,23 @@ class TransitStorageMigration(context: Context) {
 
     private fun validateDirectory(dir: File) {
         require(dir.isDirectory && !(dir.listFiles().isNullOrEmpty())) {
-            "תיקיית נתוני ההליכה חסרה או ריקה"
+            appContext.getString(R.string.migration_walking_dir_missing)
         }
     }
 
     private fun validateAddressesDatabase(file: File) {
         require(file.isFile && file.length() > 100L) {
-            "קובץ אינדקס הכתובות חסר או קטן מדי"
+            appContext.getString(R.string.migration_addresses_missing)
         }
 
         FileInputStream(file).use { input ->
             val header = ByteArray(16)
             require(input.read(header) == 16) {
-                "לא ניתן לקרוא את כותרת קובץ הכתובות"
+                appContext.getString(R.string.migration_addresses_unreadable_header)
             }
             val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
             require(header.contentEquals(expected)) {
-                "קובץ הכתובות אינו מסד נתונים SQLite תקין"
+                appContext.getString(R.string.migration_addresses_invalid_sqlite)
             }
         }
 
@@ -443,7 +449,7 @@ class TransitStorageMigration(context: Context) {
                     arrayOf(table)
                 ).use { cursor ->
                     require(cursor.moveToFirst()) {
-                        "חסרה טבלה בקובץ הכתובות: $table"
+                        appContext.getString(R.string.migration_addresses_missing_table, table)
                     }
                 }
             }
@@ -454,7 +460,7 @@ class TransitStorageMigration(context: Context) {
 
     private fun validatePmtiles(file: File) {
         require(file.isFile && file.length() >= 127L) {
-            "קובץ המפה חסר או קטן מדי"
+            appContext.getString(R.string.migration_map_missing)
         }
 
         FileInputStream(file).use { input ->
@@ -469,7 +475,7 @@ class TransitStorageMigration(context: Context) {
                 )
 
                 require(count > 0) {
-                    "כותרת קובץ המפה אינה שלמה"
+                    appContext.getString(R.string.migration_map_incomplete_header)
                 }
 
                 offset += count
@@ -480,30 +486,30 @@ class TransitStorageMigration(context: Context) {
             require(
                 header.copyOfRange(0, 7).contentEquals(magic)
             ) {
-                "הקובץ אינו ארכיון PMTiles"
+                appContext.getString(R.string.migration_not_pmtiles)
             }
 
             require(header[7].toInt() and 0xFF == 3) {
-                "גרסת PMTiles אינה נתמכת"
+                appContext.getString(R.string.migration_pmtiles_unsupported_version)
             }
 
             // Byte 99 in PMTiles v3 header is tile_type (1 = MVT vector tiles).
             require(header[99].toInt() and 0xFF == 1) {
-                "המפה אינה מכילה אריחי Vector מסוג MVT"
+                appContext.getString(R.string.migration_pmtiles_not_mvt)
             }
         }
     }
 
     private fun validateDatabase(file: File) {
         require(file.isFile && file.length() > 100L) {
-            "קובץ המאגר חסר או קטן מדי"
+            appContext.getString(R.string.migration_db_missing)
         }
 
         FileInputStream(file).use { input ->
             val header = ByteArray(16)
 
             require(input.read(header) == 16) {
-                "לא ניתן לקרוא את כותרת המאגר"
+                appContext.getString(R.string.migration_db_unreadable_header)
             }
 
             val expected = "SQLite format 3\u0000".toByteArray(
@@ -511,7 +517,7 @@ class TransitStorageMigration(context: Context) {
             )
 
             require(header.contentEquals(expected)) {
-                "הקובץ אינו מסד נתונים SQLite תקין"
+                appContext.getString(R.string.migration_db_invalid_sqlite)
             }
         }
 
@@ -530,13 +536,13 @@ class TransitStorageMigration(context: Context) {
                     cursor.moveToFirst() &&
                         cursor.getString(0).equals("ok", ignoreCase = true)
                 ) {
-                    "בדיקת תקינות SQLite נכשלה"
+                    appContext.getString(R.string.db_sqlite_check_failed)
                 }
             }
 
             val formatVersion = TransitV6Codec.readFormatVersion(database)
             require(formatVersion == TransitDatabase.SUPPORTED_FORMAT_VERSION) {
-                "גרסת מאגר הנתונים אינה נתמכת להעברה"
+                appContext.getString(R.string.migration_db_unsupported_version)
             }
 
             for (table in TransitV6Codec.REQUIRED_TABLES) {
@@ -549,7 +555,7 @@ class TransitStorageMigration(context: Context) {
                     arrayOf(table)
                 ).use { cursor ->
                     require(cursor.moveToFirst()) {
-                        "חסרה טבלה חיונית: $table"
+                        appContext.getString(R.string.db_missing_required_table, table)
                     }
                 }
             }
@@ -570,7 +576,7 @@ class TransitStorageMigration(context: Context) {
                 null
             ).use { cursor ->
                 require(cursor.moveToFirst()) {
-                    "לא ניתן לבדוק את שיוך לוחות הזמנים"
+                    appContext.getString(R.string.migration_db_cannot_check_schedules)
                 }
 
                 require(
@@ -578,7 +584,7 @@ class TransitStorageMigration(context: Context) {
                         cursor.getLong(0) == cursor.getLong(1) &&
                         cursor.getLong(2) == 0L
                 ) {
-                    "שיוך המסלולים ללוחות הזמנים אינו תקין"
+                    appContext.getString(R.string.migration_db_invalid_schedules)
                 }
             }
         } finally {
