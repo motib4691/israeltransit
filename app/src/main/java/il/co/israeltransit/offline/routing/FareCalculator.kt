@@ -1,6 +1,9 @@
 package il.co.israeltransit.offline.routing
 
+import android.content.Context
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitDatabase
+import java.time.Duration
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -35,6 +38,8 @@ object FareCalculator {
         FareTier(99999.0, 52.50, 0)
     )
 
+    private const val VAT_MULTIPLIER = 1.18
+
     private val loadLock = Any()
 
     @Volatile
@@ -45,6 +50,19 @@ object FareCalculator {
 
     @Volatile
     private var railTiers: List<FareTier> = DEFAULT_RAIL_TIERS
+
+    private fun normalizeVatIfExempt(
+        tiers: List<FareTier>,
+        minExpectedBaseWithVat: Double
+    ): List<FareTier> {
+        if (tiers.isEmpty()) return tiers
+        val basePrice = tiers.first().priceNis
+        if (basePrice >= minExpectedBaseWithVat) return tiers
+        return tiers.map { tier ->
+            val withVat = ((tier.priceNis * VAT_MULTIPLIER) * 10.0).roundToInt() / 10.0
+            tier.copy(priceNis = withVat)
+        }
+    }
 
     fun ensureLoaded(database: TransitDatabase) {
         val stamp = database.getDatabaseStamp()
@@ -90,8 +108,12 @@ object FareCalculator {
                     }
                 }
 
-                if (loadedBus.isNotEmpty()) busTiers = loadedBus
-                if (loadedRail.isNotEmpty()) railTiers = loadedRail
+                if (loadedBus.isNotEmpty()) {
+                    busTiers = normalizeVatIfExempt(loadedBus, 7.50)
+                }
+                if (loadedRail.isNotEmpty()) {
+                    railTiers = normalizeVatIfExempt(loadedRail, 10.50)
+                }
                 loadedStamp = currentStamp
             } catch (_: Exception) {
             } finally {
@@ -100,7 +122,154 @@ object FareCalculator {
         }
     }
 
+    fun calculateJourneyFare(
+        context: Context,
+        legs: List<TransitRouteEngine.RouteLeg>,
+        durationMinutes: Long
+    ): FareResult {
+        if (legs.isEmpty()) {
+            return FareResult(0.0, 0.0, false, "")
+        }
+
+        if (legs.size == 1) {
+            val leg = legs.first()
+            val distMeters = TransitRouteEngine.calculateDistanceMeters(
+                leg.fromLat, leg.fromLon,
+                leg.toLat, leg.toLon
+            ) ?: 3000.0
+            val isHeavyTrain = leg.isHeavyRail || leg.agencyName.contains("רכבת ישראל")
+            return calculateFare(
+                context = context,
+                totalDistanceMeters = distMeters,
+                isTrainIncluded = isHeavyTrain,
+                durationMinutes = durationMinutes,
+                hasBusLeg = !isHeavyTrain
+            )
+        }
+
+        val currentBusTiers = busTiers
+        val currentRailTiers = railTiers
+        val busBaseTier = currentBusTiers.first()
+
+        val ticketPrices = ArrayList<Double>(legs.size)
+        var hasRail = false
+        var hasBus = false
+        var coveredByTransferCount = 0
+
+        var transferAnchorTime: java.time.LocalDateTime? = null
+        var transferAnchorLat: Double? = null
+        var transferAnchorLon: Double? = null
+        var transferAnchorLimitMins = 0
+        var transferAnchorMaxKm = 0.0
+
+        for (leg in legs) {
+            val legMeters = TransitRouteEngine.calculateDistanceMeters(
+                leg.fromLat, leg.fromLon,
+                leg.toLat, leg.toLon
+            ) ?: 3000.0
+            val legKm = (legMeters / 1000.0).coerceAtLeast(0.0)
+            val isLegRail = leg.isHeavyRail || leg.agencyName.contains("רכבת ישראל")
+
+            if (isLegRail) {
+                hasRail = true
+                val railTier = currentRailTiers.firstOrNull { legKm <= it.maxKm } ?: currentRailTiers.last()
+                ticketPrices.add(railTier.priceNis)
+                transferAnchorTime = null
+            } else {
+                hasBus = true
+                val busTier = currentBusTiers.firstOrNull { legKm <= it.maxKm } ?: currentBusTiers.last()
+
+                val anchorTime = transferAnchorTime
+                val elapsedMins = if (anchorTime != null) {
+                    Duration.between(anchorTime, leg.departureAt).toMinutes()
+                } else {
+                    Long.MAX_VALUE
+                }
+
+                val distFromAnchorMeters = TransitRouteEngine.calculateDistanceMeters(
+                    transferAnchorLat, transferAnchorLon,
+                    leg.toLat, leg.toLon
+                )
+                val withinAnchorRadius = distFromAnchorMeters == null ||
+                    (distFromAnchorMeters / 1000.0) <= transferAnchorMaxKm
+
+                val coveredByFreeTransfer = anchorTime != null &&
+                    busTier.transferMinutes > 0 &&
+                    elapsedMins in 0L..transferAnchorLimitMins.toLong() &&
+                    withinAnchorRadius
+
+                if (coveredByFreeTransfer) {
+                    coveredByTransferCount++
+                } else {
+                    ticketPrices.add(busTier.priceNis)
+                    if (busTier.transferMinutes > 0) {
+                        transferAnchorTime = leg.departureAt
+                        transferAnchorLat = leg.fromLat
+                        transferAnchorLon = leg.fromLon
+                        transferAnchorLimitMins = busTier.transferMinutes
+                        transferAnchorMaxKm = busTier.maxKm
+                    } else {
+                        transferAnchorTime = null
+                    }
+                }
+            }
+        }
+
+        val firstLeg = legs.first()
+        val lastLeg = legs.last()
+        val totalLegMeters = legs.sumOf { leg ->
+            TransitRouteEngine.calculateDistanceMeters(
+                leg.fromLat, leg.fromLon,
+                leg.toLat, leg.toLon
+            ) ?: 3000.0
+        }
+        val overallAirMeters = TransitRouteEngine.calculateDistanceMeters(
+            firstLeg.fromLat, firstLeg.fromLon,
+            lastLeg.toLat, lastLeg.toLon
+        )?.takeIf { it > 0.0 } ?: totalLegMeters
+
+        val distKm = (overallAirMeters / 1000.0).coerceAtLeast(0.0)
+        val totalPrice = ((ticketPrices.sum()) * 100.0).roundToInt() / 100.0
+        val freeTransferUsed = !hasRail && ticketPrices.size == 1 && coveredByTransferCount > 0
+
+        val desc = buildString {
+            append(context.getString(R.string.fare_estimated_distance, distKm.roundToInt()))
+            append("\n")
+            if (ticketPrices.size > 1) {
+                val breakdown = ticketPrices.joinToString(" + ") {
+                    "${String.format(Locale.US, "%.2f", it)} ₪"
+                }
+                append(context.getString(R.string.fare_multi_ticket_breakdown, ticketPrices.size, breakdown))
+                if (hasRail && hasBus) {
+                    append("\n")
+                    append(context.getString(R.string.fare_multi_rail_bus_note))
+                }
+            } else if (hasRail) {
+                append(context.getString(R.string.fare_rail_single_desc))
+            } else if (freeTransferUsed) {
+                append(
+                    context.getString(
+                        R.string.fare_multi_bus_covered_transfer,
+                        busBaseTier.transferMinutes,
+                        busBaseTier.maxKm.roundToInt()
+                    )
+                )
+            } else {
+                append(
+                    context.getString(
+                        R.string.fare_bus_interregional_desc,
+                        busBaseTier.maxKm.roundToInt(),
+                        busBaseTier.transferMinutes
+                    )
+                )
+            }
+        }
+
+        return FareResult(totalPrice, distKm, freeTransferUsed, desc)
+    }
+
     fun calculateFare(
+        context: Context,
         totalDistanceMeters: Double,
         isTrainIncluded: Boolean = false,
         durationMinutes: Long = 0,
@@ -125,18 +294,20 @@ object FareCalculator {
         val busBaseKmInt = busBaseTier.maxKm.roundToInt()
 
         val desc = buildString {
-            append("מרחק נסיעה משוער: ${distKm.roundToInt()} ק\"מ\n")
+            append(context.getString(R.string.fare_estimated_distance, distKm.roundToInt()))
+            append("\n")
             if (isTrainIncluded) {
-                append("תעריף נסיעה בודדת ברכבת ישראל לפי טווח מרחקים (למחיר רגיל לפני הנחות פרופיל).\n")
+                append(context.getString(R.string.fare_rail_single_desc))
                 if (hasBusLeg) {
-                    append("שימו לב: בשילוב רכבת ואוטובוס/רכבת קלה בנסיעה בודדת נדרש תיקוף נפרד לאוטובוס (החל מ-$busBasePriceStr ₪ למקטע עד $busBaseKmInt ק\"מ), אלא אם טעון חוזה חופשי יומי/חודשי.")
+                    append("\n")
+                    append(context.getString(R.string.fare_rail_with_bus_note, busBasePriceStr, busBaseKmInt))
                 }
             } else if (freeTransfer) {
-                append("תעריף אוטובוס/רכבת קלה (אזור 1, עד $busBaseKmInt ק\"מ): זכאי למעבר חופשי למשך $transferMins דקות ללא חיוב נוסף.")
+                append(context.getString(R.string.fare_bus_free_transfer_desc, busBaseKmInt, transferMins))
             } else if (transferMins > 0) {
-                append("הנסיעה מעל $transferMins דקות — ייתכן חיוב נוסף עבור נסיעת המשך.")
+                append(context.getString(R.string.fare_bus_over_transfer_limit_desc, transferMins))
             } else {
-                append("נסיעה בין-אזורית (מעל $busBaseKmInt ק\"מ) — ללא מעבר חופשי של ${busBaseTier.transferMinutes} דקות בנסיעה בודדת.")
+                append(context.getString(R.string.fare_bus_interregional_desc, busBaseKmInt, busBaseTier.transferMinutes))
             }
         }
 
