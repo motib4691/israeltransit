@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
+import il.co.israeltransit.offline.R
 import java.io.*
 import java.net.HttpURLConnection
 import java.net.URL
@@ -15,6 +16,7 @@ import java.time.LocalDate
 
 class TransitDatabase(context: Context) {
     private val appContext = context.applicationContext
+    internal val context: Context get() = appContext
     private val storage = TransitStorage(appContext)
 
     private val databaseDirectory: File get() = storage.getSelectedDirectory()
@@ -160,15 +162,15 @@ class TransitDatabase(context: Context) {
             temporaryFile.delete()
 
             val totalBytes = resolveUriSize(uri)
-            onProgress?.invoke(0, "קורא את קובץ מאגר הנתונים...")
+            onProgress?.invoke(0, appContext.getString(R.string.db_reading_file))
 
             val rawInput = appContext.contentResolver.openInputStream(uri)
-                ?: error("לא ניתן לקרוא את הקובץ שנבחר")
+                ?: error(appContext.getString(R.string.db_cannot_read_selected_file))
 
             val countingInput = ProgressCountingInputStream(
                 input = rawInput,
                 totalBytes = totalBytes,
-                phaseLabel = "פורס ומעתיק את מאגר התחבורה",
+                phaseLabel = appContext.getString(R.string.db_extracting_and_copying),
                 onProgress = onProgress
             )
 
@@ -178,7 +180,13 @@ class TransitDatabase(context: Context) {
             if (!databaseFile.exists() && backupFile.exists()) {
                 backupFile.renameTo(databaseFile)
             }
-            ImportResult(false, "ייבוא המאגר נכשל: ${e.message ?: "שגיאה לא ידועה"}")
+            ImportResult(
+                false,
+                appContext.getString(
+                    R.string.db_import_failed,
+                    e.message ?: appContext.getString(R.string.common_unknown_error)
+                )
+            )
         }
     }
 
@@ -190,7 +198,7 @@ class TransitDatabase(context: Context) {
         return try {
             databaseDirectory.mkdirs()
             temporaryFile.delete()
-            onProgress?.invoke(0, "מתחבר ל־GitHub להורדת מאגר התחבורה...")
+            onProgress?.invoke(0, appContext.getString(R.string.db_connecting_github))
 
             var currentUrl = urlString
             var redirects = 0
@@ -206,7 +214,7 @@ class TransitDatabase(context: Context) {
                     val location = conn.getHeaderField("Location")
                     conn.disconnect()
                     if (location.isNullOrBlank() || redirects >= 6) {
-                        error("הפניית השרת נכשלה")
+                        error(appContext.getString(R.string.db_server_redirect_failed))
                     }
                     currentUrl = URL(URL(currentUrl), location).toString()
                     redirects++
@@ -214,7 +222,7 @@ class TransitDatabase(context: Context) {
                 }
                 if (code !in 200..299) {
                     conn.disconnect()
-                    error("שגיאת שרת ($code)")
+                    error(appContext.getString(R.string.db_server_error, code))
                 }
                 activeConnection = conn
                 break
@@ -226,7 +234,7 @@ class TransitDatabase(context: Context) {
             val countingInput = ProgressCountingInputStream(
                 input = rawStream,
                 totalBytes = totalBytes,
-                phaseLabel = "מייבא ופורס את מאגר התחבורה",
+                phaseLabel = appContext.getString(R.string.db_importing_and_extracting),
                 onProgress = onProgress
             )
 
@@ -236,14 +244,14 @@ class TransitDatabase(context: Context) {
             if (!databaseFile.exists() && backupFile.exists()) {
                 backupFile.renameTo(databaseFile)
             }
-            ImportResult(false, "אין הרשאת גישה לרשת במכשיר זה. ניתן לייבא קובץ ידנית מהאחסון.")
+            ImportResult(false, appContext.getString(R.string.db_no_network_permission))
         } catch (e: Exception) {
             temporaryFile.delete()
             if (!databaseFile.exists() && backupFile.exists()) {
                 backupFile.renameTo(databaseFile)
             }
-            val msg = e.message ?: "בדוק את החיבור לאינטרנט או נסה ייבוא מקובץ"
-            ImportResult(false, "ייבוא המאגר מהרשת נכשל: $msg")
+            val msg = e.message ?: appContext.getString(R.string.db_check_internet_or_manual)
+            ImportResult(false, appContext.getString(R.string.db_network_import_failed, msg))
         } finally {
             try {
                 activeConnection?.disconnect()
@@ -260,7 +268,7 @@ class TransitDatabase(context: Context) {
         }
         if (available < requiredBytes) {
             val needMb = (requiredBytes / (1024L * 1024L)).coerceAtLeast(1L)
-            error("אין מספיק מקום פנוי באחסון (נדרשים לפחות כ-$needMb MB פנויים)")
+            error(appContext.getString(R.string.db_insufficient_storage, needMb))
         }
     }
 
@@ -297,52 +305,56 @@ class TransitDatabase(context: Context) {
             }
         }
 
-        onProgress?.invoke(90, "מאמת את תקינות מאגר התחבורה... (90%)")
+        onProgress?.invoke(90, appContext.getString(R.string.db_validating_progress))
         quickValidateDatabase(temporaryFile)
 
-        onProgress?.invoke(96, "מתקין את המאגר... (96%)")
+        onProgress?.invoke(96, appContext.getString(R.string.db_installing_progress))
         backupFile.delete()
         var backedUp = false
         if (databaseFile.exists()) {
             check(databaseFile.renameTo(backupFile)) {
-                "לא ניתן לגבות זמנית את המאגר הקיים"
+                appContext.getString(R.string.db_cannot_backup_existing)
             }
             backedUp = true
         }
 
         if (!temporaryFile.renameTo(databaseFile)) {
             if (backedUp && backupFile.exists()) backupFile.renameTo(databaseFile)
-            error("לא ניתן להתקין את המאגר החדש")
+            error(appContext.getString(R.string.db_cannot_install_new))
         }
 
         backupFile.delete()
-        onProgress?.invoke(100, "מאגר הנתונים הותקן בהצלחה! (100%)")
-        return ImportResult(true, "מאגר הנתונים הותקן בהצלחה ובמהירות!")
+        onProgress?.invoke(100, appContext.getString(R.string.db_install_success_progress))
+        return ImportResult(true, appContext.getString(R.string.db_install_success_message))
     }
 
     private fun quickValidateDatabase(file: File) {
-        require(file.exists() && file.length() > MINIMUM_DATABASE_SIZE) { "הקובץ ריק או קטן מדי" }
+        require(file.exists() && file.length() > MINIMUM_DATABASE_SIZE) {
+            appContext.getString(R.string.db_file_empty_or_too_small)
+        }
 
         val database = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
         try {
             database.rawQuery("PRAGMA quick_check(1)", null).use { cursor ->
                 require(cursor.moveToFirst() && cursor.getString(0).equals("ok", ignoreCase = true)) {
-                    "בדיקת תקינות SQLite נכשלה"
+                    appContext.getString(R.string.db_sqlite_check_failed)
                 }
             }
 
             val formatVersion = TransitV6Codec.readFormatVersion(database)
             require(formatVersion == SUPPORTED_FORMAT_VERSION) {
                 if (formatVersion > SUPPORTED_FORMAT_VERSION) {
-                    "קובץ הנתונים הוא מגרסה חדשה יותר (גרסה $formatVersion) ואינו נתמך בגרסה זו. יש לעדכן את האפליקציה."
+                    appContext.getString(R.string.db_unsupported_newer_version, formatVersion)
                 } else {
-                    "גרסת מאגר הנתונים אינה נתמכת (נדרשת גרסה $SUPPORTED_FORMAT_VERSION). יש להוריד קובץ נתונים מעודכן."
+                    appContext.getString(R.string.db_unsupported_older_version, SUPPORTED_FORMAT_VERSION)
                 }
             }
 
             for (table in TransitV6Codec.REQUIRED_TABLES) {
                 database.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", arrayOf(table)).use {
-                    require(it.moveToFirst()) { "חסרה טבלה חיונית: $table" }
+                    require(it.moveToFirst()) {
+                        appContext.getString(R.string.db_missing_required_table, table)
+                    }
                 }
             }
 
@@ -351,7 +363,7 @@ class TransitDatabase(context: Context) {
                 null
             ).use { cursor ->
                 require(cursor.moveToFirst() && cursor.getLong(0) > 0L && cursor.getLong(0) == cursor.getLong(1)) {
-                    "נתוני המסלולים ולוחות הזמנים במאגר אינם תקינים"
+                    appContext.getString(R.string.db_invalid_routes_schedules)
                 }
             }
         } finally {
