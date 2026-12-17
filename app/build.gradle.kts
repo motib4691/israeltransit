@@ -28,6 +28,23 @@ android {
         }
     }
 
+    buildTypes {
+        create("compactRelease") {
+            initWith(getByName("release"))
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-compact.pro"
+            )
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
+            matchingFallbacks += listOf("release")
+        }
+    }
+
     buildFeatures {
         compose = true
     }
