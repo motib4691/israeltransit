@@ -172,7 +172,12 @@ class MainActivity : ComponentActivity() {
 
     private var incomingImportState by mutableStateOf<IncomingImportRequest?>(null)
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(TransitSettings.wrapContextWithAppLanguage(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        TransitSettings.applyLanguageToApplication(this)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             extractIncomingImport(intent)?.let { incomingImportState = it }
@@ -180,7 +185,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             TransitApp(
                 incomingImport = incomingImportState,
-                onConsumeIncomingImport = { incomingImportState = null }
+                onConsumeIncomingImport = { incomingImportState = null },
+                onLanguageChanged = { recreate() }
             )
         }
     }
@@ -227,12 +233,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TransitApp(
     incomingImport: IncomingImportRequest? = null,
-    onConsumeIncomingImport: () -> Unit = {}
+    onConsumeIncomingImport: () -> Unit = {},
+    onLanguageChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var settingsVersion by remember { mutableIntStateOf(0) }
     val settings = remember(context, settingsVersion) { TransitSettings(context) }
+    val initialLanguage = remember { settings.appLanguage }
     val database = remember(context) { TransitDatabase(context) }
+
+    LaunchedEffect(settings.appLanguage) {
+        if (settings.appLanguage != initialLanguage) {
+            onLanguageChanged()
+        }
+    }
 
     val isDark = when (settings.themeMode) {
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -347,9 +361,14 @@ fun TransitApp(
     val customDensity = remember(currentDensity.density, effectiveFontScale) {
         Density(density = currentDensity.density, fontScale = effectiveFontScale)
     }
+    val layoutDirection = if (settings.appLanguage == AppLanguage.ENGLISH) {
+        LayoutDirection.Ltr
+    } else {
+        LayoutDirection.Rtl
+    }
 
     CompositionLocalProvider(
-        LocalLayoutDirection provides LayoutDirection.Rtl,
+        LocalLayoutDirection provides layoutDirection,
         LocalDensity provides customDensity
     ) {
         MaterialTheme(colorScheme = colorScheme) {
