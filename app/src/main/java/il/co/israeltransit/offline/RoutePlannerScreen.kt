@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -39,12 +40,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -85,13 +88,13 @@ private data class PlannerSavedStop(
     val stopCode: String = stopId
 )
 
-private enum class SearchCategoryFilter(val label: String) {
-    ALL("הכל"),
-    BUS("🚏 אוטובוס"),
-    LIGHT_RAIL("🚊 רק\"ל"),
-    RAIL("🚆 רכבת"),
-    PLACE("🏙️ עיר/שכונה"),
-    STREET("🛣️ רחוב/כתובת")
+private enum class SearchCategoryFilter(@StringRes val labelRes: Int) {
+    ALL(R.string.planner_filter_all),
+    BUS(R.string.planner_filter_bus),
+    LIGHT_RAIL(R.string.planner_filter_light_rail),
+    RAIL(R.string.planner_filter_rail),
+    PLACE(R.string.planner_filter_place),
+    STREET(R.string.planner_filter_street)
 }
 
 private val NullableTransitStopSaver = Saver<TransitRepository.TransitStop?, String>(
@@ -464,12 +467,9 @@ private fun addressToSyntheticStop(addr: AddressSearchRepository.AddressResult):
             stopCode = ""
         ) to "🏘️"
     }
-    val label = if (
-        addr.subtitle.isNotBlank() &&
-        !addr.subtitle.startsWith("עיר") &&
-        !addr.title.contains(addr.subtitle.removePrefix("רחוב • "))
-    ) {
-        "${addr.title}, ${addr.subtitle.removePrefix("רחוב • ")}"
+    val city = addr.cityName.trim()
+    val label = if (city.isNotBlank() && !addr.title.contains(city)) {
+        "${addr.title}, $city"
     } else {
         addr.title
     }
@@ -520,8 +520,8 @@ private fun formatStopFieldDisplay(
 }
 
 private fun addressKindIcon(addr: AddressSearchRepository.AddressResult): String {
-    if (addr.subtitle.contains("תחנת רכבת")) return "🚆"
-    if (addr.subtitle.contains("תחנה מרכזית") || addr.subtitle.contains("מסוף")) return "🚏"
+    if (addr.placeKind == "train_station") return "🚆"
+    if (addr.placeKind == "bus_station") return "🚏"
     return when (addr.kind) {
         AddressSearchRepository.ResultKind.CITY -> "🏙️"
         AddressSearchRepository.ResultKind.PLACE -> "🏘️"
@@ -644,47 +644,79 @@ private val plannerTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val plannerDateFormatter = DateTimeFormatter.ofPattern("dd/MM")
 
 private fun formatCountdownLabel(
+    context: Context,
     now: LocalDateTime,
     departureAt: LocalDateTime,
     isNowMode: Boolean
-): String {
+): Pair<String, Boolean> {
     val nowMinute = now.withSecond(0).withNano(0)
     val depMinute = departureAt.withSecond(0).withNano(0)
     val mins = Duration.between(nowMinute, depMinute).toMinutes()
     if (mins < 0L) {
-        return if (isNowMode) "" else "מועד עבר"
+        return if (isNowMode) "" to false else context.getString(R.string.planner_countdown_past) to true
     }
-    if (mins == 0L) return "יוצא כעת"
-    if (mins < 60L) return "עוד $mins דקות"
+    if (mins == 0L) return context.getString(R.string.planner_countdown_departing_now) to false
+    if (mins < 60L) {
+        return context.resources.getQuantityString(
+            R.plurals.planner_countdown_in_minutes,
+            mins.toInt(),
+            mins.toInt()
+        ) to false
+    }
     val hours = mins / 60L
     val remMins = mins % 60L
-    return when {
-        hours < 12L -> if (remMins == 0L) "עוד $hours שעות" else "עוד $hours ש' ו-$remMins דק'"
+    val label = when {
+        hours < 12L -> if (remMins == 0L) {
+            context.resources.getQuantityString(
+                R.plurals.planner_countdown_in_hours,
+                hours.toInt(),
+                hours.toInt()
+            )
+        } else {
+            context.getString(R.string.planner_countdown_in_hours_mins, hours, remMins)
+        }
         departureAt.toLocalDate() == now.toLocalDate().plusDays(1) ->
-            "מחר ב-${departureAt.format(plannerTimeFormatter)}"
-        else -> "ב-${departureAt.format(plannerDateFormatter)} ${departureAt.format(plannerTimeFormatter)}"
+            context.getString(
+                R.string.planner_countdown_tomorrow_at,
+                departureAt.format(plannerTimeFormatter)
+            )
+        else -> context.getString(
+            R.string.planner_countdown_on_date_at,
+            departureAt.format(plannerDateFormatter),
+            departureAt.format(plannerTimeFormatter)
+        )
     }
+    return label to false
 }
 
 private fun formatJourneyCollapsedSummary(
+    context: Context,
     journey: TransitRouteEngine.Journey,
     totalWalkMins: Long
 ): String {
     if (journey.legs.isEmpty()) {
         val meters = journey.initialWalk?.distanceMeters?.roundToInt() ?: 0
-        return if (meters > 0) "הליכה בלבד · כ-$meters מ'" else "הליכה בלבד"
+        return if (meters > 0) {
+            context.getString(R.string.planner_walk_only_summary_meters, meters)
+        } else {
+            context.getString(R.string.planner_walk_only_summary)
+        }
     }
     if (journey.legs.size == 1 && totalWalkMins == 0L) {
-        return "ישיר"
+        return context.getString(R.string.ui_11c0f3)
     }
-    val busCountLabel = if (journey.legs.size == 1) {
-        "אוטובוס אחד"
-    } else {
-        "${journey.legs.size} אוטובוסים"
-    }
+    val busCountLabel = context.resources.getQuantityString(
+        R.plurals.journey_buses_count,
+        journey.legs.size,
+        journey.legs.size
+    )
     return if (totalWalkMins > 0L) {
-        val walkText = if (totalWalkMins == 1L) "דקה אחת" else "$totalWalkMins דקות"
-        "$busCountLabel, הליכה $walkText"
+        val walkText = context.resources.getQuantityString(
+            R.plurals.journey_walk_minutes_word,
+            totalWalkMins.toInt(),
+            totalWalkMins.toInt()
+        )
+        context.getString(R.string.journey_summary_buses_and_walk, busCountLabel, walkText)
     } else {
         busCountLabel
     }
@@ -697,11 +729,15 @@ fun RoutePlannerScreen(
     initialOrigin: TransitRepository.TransitStop? = null,
     initialDestination: TransitRepository.TransitStop? = null,
     focusDestinationInitially: Boolean = false,
-    onClearInitialStops: () -> Unit = {}
+    onClearInitialStops: () -> Unit = {},
+    onNavigateToLine: ((routeId: String, lineNumber: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dirArrow = if (isRtl) "←" else "→"
+    fun bidi(text: String): String = if (isRtl || text.isBlank()) text else "\u2068$text\u2069"
 
     val database = remember(context) { TransitDatabase(context) }
     val repository = remember(database) { TransitRepository(database) }
@@ -1042,7 +1078,7 @@ fun RoutePlannerScreen(
                     lastSearchedPairKey = null
                     Toast.makeText(
                         context,
-                        "נבחרה התחנה הקרובה: ${nearest.name} (תחנה ${nearest.stopCode})",
+                        context.getString(R.string.planner_nearest_stop_selected, nearest.name, nearest.stopCode),
                         Toast.LENGTH_SHORT
                     ).show()
                     destFocusRequester.requestFocus()
@@ -1050,7 +1086,7 @@ fun RoutePlannerScreen(
                 } else {
                     val label = withContext(Dispatchers.IO) {
                         addressRepository.findNearestPlaceLabel(loc.latitude, loc.longitude)
-                    } ?: "המיקום הנוכחי שלי"
+                    } ?: context.getString(R.string.planner_my_current_location)
                     val locStop = TransitRepository.TransitStop(
                         stopId = "coord:${loc.latitude},${loc.longitude}",
                         name = label,
@@ -1074,7 +1110,7 @@ fun RoutePlannerScreen(
             }.onFailure {
                 Toast.makeText(
                     context,
-                    "לא ניתן לקבל מיקום כעת. באפשרותך לבחור תחנה או כתובת ידנית.",
+                    context.getString(R.string.planner_location_unavailable_manual),
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -1092,7 +1128,7 @@ fun RoutePlannerScreen(
         } else {
             Toast.makeText(
                 context,
-                "לא ניתנה הרשאת מיקום. באפשרותך לבחור תחנה או כתובת ידנית.",
+                context.getString(R.string.planner_location_permission_denied_manual),
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -1179,11 +1215,10 @@ fun RoutePlannerScreen(
             showMapNotInstalledDialog = true
         } else {
             val targetField = pickingOnMapForField
-            val bannerMsg = if (targetField == "origin") {
-                "בחר תחנה או לחץ לחיצה ארוכה על נקודה כדי להגדיר מוצא"
-            } else {
-                "בחר תחנה או לחץ לחיצה ארוכה על נקודה כדי להגדיר יעד"
-            }
+            val bannerMsg = stringResource(
+                if (targetField == "origin") R.string.planner_map_pick_origin_banner
+                else R.string.planner_map_pick_dest_banner
+            )
 
             TransitMapScreen(
                 pmtilesFile = mapStorage.getMapFile(),
@@ -1232,7 +1267,8 @@ fun RoutePlannerScreen(
             walkingRouter = walkingRouter,
             mapStorage = mapStorage,
             onBack = { detailedJourney = null },
-            onGoHome = onBack
+            onGoHome = onBack,
+            onNavigateToLine = onNavigateToLine
         )
         return
     }
@@ -1242,10 +1278,12 @@ fun RoutePlannerScreen(
             onDismissRequest = { showMapNotInstalledDialog = false },
             title = { Text(stringResource(R.string.ui_884984)) },
             text = {
-                Text("חבילת המפה לא הותקנה עדיין במכשיר.\nתכנון הנסיעה בין תחנות וזמני היציאה פועלים גם ללא מפה.")
+                Text(stringResource(R.string.planner_map_not_installed_message))
             },
             confirmButton = {
-                TextButton(onClick = { showMapNotInstalledDialog = false }) { Text("הבנתי") }
+                TextButton(onClick = { showMapNotInstalledDialog = false }) {
+                    Text(stringResource(R.string.common_got_it))
+                }
             }
         )
     }
@@ -1291,7 +1329,7 @@ fun RoutePlannerScreen(
                         onClick = { onFilterChange(filter) },
                         label = {
                             Text(
-                                text = "${filter.label} ($count)",
+                                text = "${stringResource(filter.labelRes)} ($count)",
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 softWrap = false
@@ -1431,7 +1469,14 @@ fun RoutePlannerScreen(
                         modifier = Modifier.height(30.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
-                        Text(if (detectingLocation) "מאתר..." else "📍 המיקום שלי", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        Text(
+                            text = stringResource(
+                                if (detectingLocation) R.string.planner_locating else R.string.planner_my_location_btn
+                            ),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
 
@@ -1458,7 +1503,7 @@ fun RoutePlannerScreen(
                             .onFocusChanged { if (it.isFocused) activeField = "origin" },
                         label = {
                             Text(
-                                "הקלד מוצא",
+                                stringResource(R.string.planner_type_origin_label),
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1588,7 +1633,7 @@ fun RoutePlannerScreen(
 
                 // כותרת קומפקטית מעל שדה היעד (תואמת ל"מוצא" בלי להרחיק בין השדות)
                 Text(
-                    text = "יעד",
+                    text = stringResource(R.string.ui_83ab34),
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.5.sp,
                     modifier = Modifier
@@ -1626,7 +1671,7 @@ fun RoutePlannerScreen(
                             },
                         label = {
                             Text(
-                                "הקלד יעד",
+                                stringResource(R.string.planner_type_dest_label),
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1734,7 +1779,7 @@ fun RoutePlannerScreen(
 
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "הקלד שם/מספר תחנה, כתובת או שם עיר, ובחר מהרשימה את העיר, הרחוב או התחנה הרצויה. בבחירת שם תחנה עם שתי כיוונים המסלול יתוכנן לפי התחנה המתאימה לכיוון הנסיעה",
+                    text = stringResource(R.string.planner_search_hint_description),
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 11.5.sp,
                     lineHeight = 15.sp,
@@ -1849,7 +1894,11 @@ fun RoutePlannerScreen(
             enabled = selectedOrigin != null && selectedDestination != null && selectedOrigin?.stopId != selectedDestination?.stopId && !calculating,
             shape = RoundedCornerShape(20.dp)
         ) {
-            Text(if (calculating) "מחשב מסלול..." else "חפש מסלול")
+            Text(
+                stringResource(
+                    if (calculating) R.string.planner_calculating_btn else R.string.planner_search_btn
+                )
+            )
         }
 
         if (calculating) {
@@ -1884,7 +1933,7 @@ fun RoutePlannerScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
                     ) {
                         Text(
-                            text = "לא ניתן להגיע עד לשעה המבוקשת. מוצגת הנסיעה הקרובה ביותר:",
+                            text = stringResource(R.string.planner_arrival_deadline_missed),
                             modifier = Modifier.padding(12.dp),
                             color = MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.Bold,
@@ -1895,7 +1944,8 @@ fun RoutePlannerScreen(
 
                 displayedJourneys.forEachIndexed { idx, journey ->
                     val isExpanded = expandedJourneyIndex == idx
-                    val countdownText = formatCountdownLabel(
+                    val (countdownText, isPastDeparture) = formatCountdownLabel(
+                        context = context,
                         now = currentNow,
                         departureAt = journey.departureAt,
                         isNowMode = (timeMode == RouteTimeMode.NOW)
@@ -1906,6 +1956,7 @@ fun RoutePlannerScreen(
                         journey.transferWalks.values.sumOf { it.walkMinutes }
 
                     val collapsedSummaryText = formatJourneyCollapsedSummary(
+                        context = context,
                         journey = journey,
                         totalWalkMins = totalWalkMins
                     )
@@ -1967,7 +2018,7 @@ fun RoutePlannerScreen(
                                             softWrap = false
                                         )
                                         Text(
-                                            text = "←",
+                                            text = dirArrow,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 14.sp,
                                             maxLines = 1,
@@ -1984,7 +2035,7 @@ fun RoutePlannerScreen(
                                     if (countdownText.isNotEmpty()) {
                                         Text(
                                             text = countdownText,
-                                            color = if (countdownText == "מועד עבר") MaterialTheme.colorScheme.outline else Color(0xFF2E7D32),
+                                            color = if (isPastDeparture) MaterialTheme.colorScheme.outline else Color(0xFF2E7D32),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
                                             maxLines = 1,
@@ -2006,12 +2057,12 @@ fun RoutePlannerScreen(
                                 journey.initialWalk?.let {
                                     WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
                                     if (journey.legs.isNotEmpty()) {
-                                        Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                                 journey.legs.forEachIndexed { i, leg ->
                                     val badgeLabel = leg.lineNumber.ifBlank {
-                                        if (leg.isHeavyRail) "רכבת" else leg.lineName.take(10)
+                                        if (leg.isHeavyRail) stringResource(R.string.common_train) else leg.lineName.take(10)
                                     }
                                     TransitLineBadge(
                                         lineNumber = badgeLabel,
@@ -2019,18 +2070,18 @@ fun RoutePlannerScreen(
                                         routeType = if (leg.isHeavyRail) "2" else if (leg.isRail) "0" else "3"
                                     )
                                     if (i < journey.legs.lastIndex) {
-                                        Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         val nextLeg = journey.legs[i + 1]
                                         val hasTransferWalk = journey.transferWalks.containsKey(i) ||
                                             leg.toStopId != nextLeg.fromStopId
                                         if (hasTransferWalk) {
                                             WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
-                                            Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
                                 journey.finalWalk?.let {
-                                    Text("←", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
                                 }
                             }
@@ -2057,10 +2108,19 @@ fun RoutePlannerScreen(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             WalkingPersonIcon(size = 18.dp, tint = MaterialTheme.colorScheme.secondary)
-                                            val prefix = if (isWalkOnly) "הליכה רגלית" else "הליכה"
+                                            val prefix = stringResource(
+                                                if (isWalkOnly) R.string.planner_walking_on_foot else R.string.planner_walking_prefix
+                                            )
                                             Text(
                                                 text = OperatorTheme.buildFromToAnnotatedText(
-                                                    "$prefix של כ-${iw.walkMinutes} דק' (${iw.distanceMeters.roundToInt()} מ') מ-${iw.fromName} ל-${iw.toStopName}"
+                                                    stringResource(
+                                                        R.string.planner_walk_summary_line,
+                                                        prefix,
+                                                        iw.walkMinutes,
+                                                        iw.distanceMeters.roundToInt(),
+                                                        bidi(iw.fromName),
+                                                        bidi(iw.toStopName)
+                                                    )
                                                 ),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -2071,15 +2131,22 @@ fun RoutePlannerScreen(
                                     journey.legs.forEachIndexed { legIdx, leg ->
                                         val legTimeStr = "${leg.departureAt.format(plannerTimeFormatter)}–${leg.arrivalAt.format(plannerTimeFormatter)}"
                                         val lineDesc = if (leg.lineNumber.isNotBlank()) {
-                                            "קו ${leg.lineNumber}"
+                                            stringResource(R.string.ui_e041ba, leg.lineNumber)
                                         } else if (leg.isHeavyRail) {
-                                            "רכבת"
+                                            stringResource(R.string.common_train)
                                         } else {
                                             leg.lineName
                                         }
                                         Text(
                                             text = OperatorTheme.buildFromToAnnotatedText(
-                                                "• $lineDesc (${leg.agencyName}) $legTimeStr: מ-${leg.fromStopName} ל-${leg.toStopName}"
+                                                stringResource(
+                                                    R.string.planner_leg_summary_line,
+                                                    lineDesc,
+                                                    leg.agencyName,
+                                                    legTimeStr,
+                                                    bidi(leg.fromStopName),
+                                                    bidi(leg.toStopName)
+                                                )
                                             ),
                                             style = MaterialTheme.typography.bodySmall
                                         )
@@ -2091,7 +2158,13 @@ fun RoutePlannerScreen(
                                             if (tw != null || leg.toStopId != nextLeg.fromStopId) {
                                                 val walkMins = tw?.walkMinutes ?: 1L
                                                 val waitAfterWalkMins = (totalGapMins - walkMins).coerceAtLeast(0)
-                                                val distText = tw?.let { "כ-${it.walkMinutes} דק' (${it.distanceMeters.roundToInt()} מ')" } ?: "קצרה"
+                                                val distText = tw?.let {
+                                                    stringResource(
+                                                        R.string.planner_transfer_walk_dist,
+                                                        it.walkMinutes,
+                                                        it.distanceMeters.roundToInt()
+                                                    )
+                                                } ?: stringResource(R.string.planner_transfer_walk_short)
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2099,7 +2172,13 @@ fun RoutePlannerScreen(
                                                     WalkingPersonIcon(size = 18.dp, tint = MaterialTheme.colorScheme.secondary)
                                                     Text(
                                                         text = OperatorTheme.buildFromToAnnotatedText(
-                                                            "הליכה $distText להחלפה מ-${leg.toStopName} ל-${nextLeg.fromStopName} (המתנה $waitAfterWalkMins דק')"
+                                                            stringResource(
+                                                                R.string.planner_transfer_walk_summary_line,
+                                                                distText,
+                                                                bidi(leg.toStopName),
+                                                                bidi(nextLeg.fromStopName),
+                                                                waitAfterWalkMins
+                                                            )
                                                         ),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.secondary
@@ -2107,7 +2186,10 @@ fun RoutePlannerScreen(
                                                 }
                                             } else {
                                                 Text(
-                                                    text = "• החלפה באותה תחנה (המתנה $totalGapMins דק')",
+                                                    text = stringResource(
+                                                        R.string.planner_same_stop_transfer_line,
+                                                        totalGapMins
+                                                    ),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -2123,7 +2205,13 @@ fun RoutePlannerScreen(
                                             WalkingPersonIcon(size = 18.dp, tint = MaterialTheme.colorScheme.secondary)
                                             Text(
                                                 text = OperatorTheme.buildFromToAnnotatedText(
-                                                    "הליכה מסכמת כ-${fw.walkMinutes} דק' (${fw.distanceMeters.roundToInt()} מ') מ-${fw.fromStopName} ל-${fw.toStopName}"
+                                                    stringResource(
+                                                        R.string.planner_final_walk_summary_line,
+                                                        fw.walkMinutes,
+                                                        fw.distanceMeters.roundToInt(),
+                                                        bidi(fw.fromStopName),
+                                                        bidi(fw.toStopName)
+                                                    )
                                                 ),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -2133,7 +2221,10 @@ fun RoutePlannerScreen(
 
                                     if (nextDeparturesReal.isNotEmpty()) {
                                         Text(
-                                            "יציאות נוספות: " + nextDeparturesReal.joinToString(" • "),
+                                            stringResource(
+                                                R.string.planner_more_departures,
+                                                nextDeparturesReal.joinToString(" • ")
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -2169,7 +2260,7 @@ fun RoutePlannerScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "הצג מסלולים נוספים",
+                            text = stringResource(R.string.planner_show_more_routes),
                             fontWeight = FontWeight.Medium
                         )
                     }
