@@ -2,8 +2,11 @@
 package il.co.israeltransit.offline.routing
 
 import android.database.sqlite.SQLiteDatabase
+import il.co.israeltransit.offline.AppLanguage
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.RouteSortPreference
 import il.co.israeltransit.offline.TransitModePreference
+import il.co.israeltransit.offline.TransitSettings
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitV6Codec
 import il.co.israeltransit.offline.ui.OperatorTheme
@@ -19,11 +22,22 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
-
 class TransitRouteEngine(
+    
     private val databaseProvider: TransitDatabase,
     private val walkingRouter: GraphHopperWalkingRouter? = null
 ) {
+    private val appContext = databaseProvider.context
+
+    private fun bidi(text: String): String {
+        if (text.isBlank()) return text
+        return if (TransitSettings(appContext).appLanguage == AppLanguage.ENGLISH) {
+            "\u2068$text\u2069"
+        } else {
+            text
+        }
+    }
+
     companion object {
         const val MAX_ALLOWED_TRANSFERS = 5
         private const val MAX_JOURNEY_MINUTES = 720L
@@ -1174,7 +1188,7 @@ class TransitRouteEngine(
         isCancelled: () -> Boolean = { false }
     ): SearchResult {
         if (originStopId.isBlank() || destinationStopId.isBlank()) {
-            return SearchResult(emptyList(), "יש לבחור תחנת מוצא ותחנת יעד.")
+            return SearchResult(emptyList(), appContext.getString(R.string.route_error_select_origin_dest))
         }
 
         return findJourneys(
@@ -1210,10 +1224,10 @@ class TransitRouteEngine(
 
         if (origin is RouteEndpoint.Stop && destination is RouteEndpoint.Stop) {
             if (origin.stopId.isBlank() || destination.stopId.isBlank()) {
-                return SearchResult(emptyList(), "יש לבחור תחנת מוצא ותחנת יעד.")
+                return SearchResult(emptyList(), appContext.getString(R.string.route_error_select_origin_dest))
             }
             if (origin.stopId == destination.stopId) {
-                return SearchResult(emptyList(), "תחנת המוצא ותחנת היעד זהות.")
+                return SearchResult(emptyList(), appContext.getString(R.string.route_error_same_stop))
             }
         }
 
@@ -1223,16 +1237,19 @@ class TransitRouteEngine(
                 destination.latitude, destination.longitude
             )
             if (directDist != null && directDist < 20.0) {
-                return SearchResult(emptyList(), "כתובת המוצא וכתובת היעד זהות.")
+                return SearchResult(emptyList(), appContext.getString(R.string.route_error_same_address))
             }
         }
 
         if (maxTransfers !in 0..MAX_ALLOWED_TRANSFERS) {
-            return SearchResult(emptyList(), "מספר ההחלפות המבוקש אינו תקין (0 עד $MAX_ALLOWED_TRANSFERS).")
+            return SearchResult(
+                emptyList(),
+                appContext.getString(R.string.route_error_invalid_max_transfers, MAX_ALLOWED_TRANSFERS)
+            )
         }
 
         if (maxResults !in 1..20) {
-            return SearchResult(emptyList(), "מספר התוצאות המבוקש אינו תקין.")
+            return SearchResult(emptyList(), appContext.getString(R.string.route_error_invalid_max_results))
         }
 
         if (isCancelled()) return SearchResult(emptyList())
@@ -1245,13 +1262,19 @@ class TransitRouteEngine(
         val network = try {
             getOrLoadNetwork()
         } catch (_: OutOfMemoryError) {
-            return SearchResult(emptyList(), "אין מספיק זיכרון פנוי במכשיר לטעינת נתוני המסלולים. נסה לסגור אפליקציות אחרות ולנסות שוב.")
+            return SearchResult(emptyList(), appContext.getString(R.string.route_error_oom_loading))
         } catch (e: Exception) {
-            return SearchResult(emptyList(), "אירעה שגיאה בטעינת נתוני המסלולים: " + (e.message ?: "שגיאה לא ידועה"))
-        } ?: return SearchResult(emptyList(), "לא נמצא מסד נתונים. יש לייבא תחילה את קובץ הנתונים במסך עדכון נתונים.")
+            return SearchResult(
+                emptyList(),
+                appContext.getString(
+                    R.string.route_error_loading_network,
+                    e.message ?: appContext.getString(R.string.common_unknown_error)
+                )
+            )
+        } ?: return SearchResult(emptyList(), appContext.getString(R.string.route_error_no_database))
 
         if (network.patterns.isEmpty()) {
-            return SearchResult(emptyList(), "לא נמצאו נתוני מסלולים במאגר. יש לייבא קובץ נתונים תקין.")
+            return SearchResult(emptyList(), appContext.getString(R.string.route_error_empty_patterns))
         }
 
         if (isCancelled()) return SearchResult(emptyList())
@@ -1285,7 +1308,7 @@ class TransitRouteEngine(
                 if (cityA.isNotEmpty() && cityA == destCity) {
                     return SearchResult(
                         emptyList(),
-                        "התחנה שנבחרה נמצאת בתוך ${origin.cityName}. בתכנון לפי עיר יש לבחור תחנה בעיר אחרת."
+                        appContext.getString(R.string.route_error_stop_inside_city, bidi(origin.cityName))
                     )
                 }
                 blockedTransferCityNorm = cityA
@@ -1296,7 +1319,7 @@ class TransitRouteEngine(
                 if (cityB.isNotEmpty() && cityB == originCity) {
                     return SearchResult(
                         emptyList(),
-                        "התחנה שנבחרה נמצאת בתוך ${destination.cityName}. בתכנון לפי עיר יש לבחור תחנה בעיר אחרת."
+                        appContext.getString(R.string.route_error_stop_inside_city, bidi(destination.cityName))
                     )
                 }
                 blockedTransferCityNorm = cityB
@@ -1311,7 +1334,10 @@ class TransitRouteEngine(
             }
 
             if (origin !is RouteEndpoint.Location && originStopIndices.isEmpty()) {
-                val msg = if (originIsCity) "לא נמצאו תחנות פעילות בעיר המוצא שנבחרה." else "תחנת המוצא אינה מופיעה במסלולי התחבורה."
+                val msg = appContext.getString(
+                    if (originIsCity) R.string.route_error_no_active_stops_origin_city
+                    else R.string.route_error_origin_stop_not_in_routes
+                )
                 return SearchResult(emptyList(), msg)
             }
 
@@ -1323,14 +1349,17 @@ class TransitRouteEngine(
             }
 
             if (destination !is RouteEndpoint.Location && destStopIndices.isEmpty()) {
-                val msg = if (destIsCity) "לא נמצאו תחנות פעילות בעיר היעד שנבחרה." else "תחנת היעד אינה מופיעה במסלולי התחבורה."
+                val msg = appContext.getString(
+                    if (destIsCity) R.string.route_error_no_active_stops_dest_city
+                    else R.string.route_error_dest_stop_not_in_routes
+                )
                 return SearchResult(emptyList(), msg)
             }
 
             if (origin !is RouteEndpoint.Location && destination !is RouteEndpoint.Location) {
                 val originSet = originStopIndices.toHashSet()
                 if (destStopIndices.any { it in originSet }) {
-                    return SearchResult(emptyList(), "תחנת המוצא ותחנת היעד זהות.")
+                    return SearchResult(emptyList(), appContext.getString(R.string.route_error_same_stop))
                 }
             }
 
@@ -1393,7 +1422,7 @@ class TransitRouteEngine(
                         )
                         return SearchResult(refinedWalk.ifEmpty { listOf(walkOnlyCandidate) })
                     }
-                    return SearchResult(emptyList(), "לא נמצאו תחנות תחבורה ציבורית בקרבת כתובת המוצא.")
+                    return SearchResult(emptyList(), appContext.getString(R.string.route_error_no_stops_near_origin))
                 }
                 for (stop in nearbyOrigin) {
                     val estDist = stop.distanceMeters * WALK_URBAN_DETOUR_FACTOR
@@ -1458,7 +1487,7 @@ class TransitRouteEngine(
                         )
                         return SearchResult(refinedWalk.ifEmpty { listOf(walkOnlyCandidate) })
                     }
-                    return SearchResult(emptyList(), "לא נמצאו תחנות תחבורה ציבורית בקרבת כתובת היעד.")
+                    return SearchResult(emptyList(), appContext.getString(R.string.route_error_no_stops_near_dest))
                 }
                 for (stop in nearbyDest) {
                     val estDist = stop.distanceMeters * WALK_URBAN_DETOUR_FACTOR
@@ -1571,9 +1600,15 @@ class TransitRouteEngine(
                 )
             }
         } catch (_: OutOfMemoryError) {
-            SearchResult(emptyList(), "אין מספיק זיכרון פנוי במכשיר לחישוב המסלול. נסה לסגור אפליקציות אחרות ולנסות שוב.")
+            SearchResult(emptyList(), appContext.getString(R.string.route_error_oom_routing))
         } catch (e: Exception) {
-            SearchResult(emptyList(), "אירעה שגיאה בחישוב המסלול: " + (e.message ?: "שגיאה לא ידועה"))
+            SearchResult(
+                emptyList(),
+                appContext.getString(
+                    R.string.route_error_routing_exception,
+                    e.message ?: appContext.getString(R.string.common_unknown_error)
+                )
+            )
         }
     }
 
@@ -1591,16 +1626,16 @@ class TransitRouteEngine(
         val normA = network.resolveCanonicalCityNorm(originCity)
         val normB = network.resolveCanonicalCityNorm(destinationCity)
         if (normA.isEmpty() || normB.isEmpty()) {
-            return SearchResult(emptyList(), "לא ניתן לזהות את העיר שנבחרה.")
+            return SearchResult(emptyList(), appContext.getString(R.string.route_error_city_not_recognized))
         }
         if (normA == normB) {
-            return SearchResult(emptyList(), "עיר המוצא ועיר היעד זהות.")
+            return SearchResult(emptyList(), appContext.getString(R.string.route_error_same_city))
         }
 
         val stopsA = network.getCityStopIndices(normA)
         val stopsB = network.getCityStopIndices(normB)
         if (stopsA.isEmpty() || stopsB.isEmpty()) {
-            return SearchResult(emptyList(), "לא נמצאו תחנות תחבורה ציבורית בערים שנבחרו.")
+            return SearchResult(emptyList(), appContext.getString(R.string.route_error_no_stops_in_cities))
         }
 
         val isStopInA = BooleanArray(network.stopCount)
@@ -1651,11 +1686,12 @@ class TransitRouteEngine(
         }
 
         if (matchingPatterns.isEmpty()) {
-            val msg = if (busOnly) {
-                "לא נמצאו קווי אוטובוס ישירים מ$originCity אל $destinationCity."
-            } else {
-                "לא נמצאו קווים ישירים מ$originCity אל $destinationCity."
-            }
+            val msg = appContext.getString(
+                if (busOnly) R.string.route_error_no_direct_bus_city_to_city
+                else R.string.route_error_no_direct_lines_city_to_city,
+                bidi(originCity),
+                bidi(destinationCity)
+            )
             return SearchResult(emptyList(), msg)
         }
 
@@ -1825,7 +1861,14 @@ class TransitRouteEngine(
             val found = collectDirectCityTrips(targetTime, arriveByMode = false)
             if (isCancelled()) return SearchResult(emptyList())
             return if (found.isEmpty()) {
-                SearchResult(emptyList(), "לא נמצאו נסיעות ישירות מ$originCity אל $destinationCity במועד המבוקש.")
+                SearchResult(
+                    emptyList(),
+                    appContext.getString(
+                        R.string.route_error_no_direct_trips_city_at_time,
+                        bidi(originCity),
+                        bidi(destinationCity)
+                    )
+                )
             } else {
                 SearchResult(found)
             }
@@ -1840,7 +1883,14 @@ class TransitRouteEngine(
             val fallback = collectDirectCityTrips(fallbackAnchor, arriveByMode = false)
             if (isCancelled()) return SearchResult(emptyList())
             return if (fallback.isEmpty()) {
-                SearchResult(emptyList(), "לא נמצאו נסיעות ישירות מ$originCity אל $destinationCity.")
+                SearchResult(
+                    emptyList(),
+                    appContext.getString(
+                        R.string.route_error_no_direct_trips_city,
+                        bidi(originCity),
+                        bidi(destinationCity)
+                    )
+                )
             } else {
                 SearchResult(
                     journeys = fallback.take(1),
@@ -2178,11 +2228,19 @@ class TransitRouteEngine(
 
         return if (finalRanked.isEmpty()) {
             val message = when {
-                busOnly -> "לא נמצא מסלול מתאים באוטובוסים בלבד במועד המבוקש."
-                maxTransferWaitSec != null -> "לא נמצא מסלול מתאים במגבלת זמן ההמתנה המקסימלית בהחלפה. ניתן להרחיב או לכבות אותה במסך ההגדרות."
-                maxTransfers == 0 -> "לא נמצאו קווים ישירים מתאימים. אפשר לאפשר החלפות במסך ההגדרות."
-                !allowWalkingTransfers -> "לא נמצא מסלול מתאים ללא הליכה בין תחנות (עד $maxTransfers החלפות). באפשרותך לאפשר הליכה בהגדרות."
-                else -> "לא נמצא מסלול מתאים במועד המבוקש (עד $maxTransfers החלפות)."
+                busOnly -> appContext.getString(R.string.route_error_no_bus_only_route)
+                maxTransferWaitSec != null -> appContext.getString(R.string.route_error_max_transfer_wait_exceeded)
+                maxTransfers == 0 -> appContext.getString(R.string.route_error_no_direct_routes)
+                !allowWalkingTransfers -> appContext.resources.getQuantityString(
+                    R.plurals.route_error_no_route_no_walking_transfers,
+                    maxTransfers,
+                    maxTransfers
+                )
+                else -> appContext.resources.getQuantityString(
+                    R.plurals.route_error_no_route_at_time,
+                    maxTransfers,
+                    maxTransfers
+                )
             }
             SearchResult(emptyList(), message)
         } else {
