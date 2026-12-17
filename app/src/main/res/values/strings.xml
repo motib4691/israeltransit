@@ -603,4 +603,54 @@
         <item quantity="one">נסיעה של דקה</item>
         <item quantity="other">נסיעה של %1$d דק\'</item>
     </plurals>
+        <string name="common_got_it">הבנתי</string>
+    <string name="planner_filter_all">הכל</string>
+    <string name="planner_filter_bus">🚏 אוטובוס</string>
+    <string name="planner_filter_light_rail">🚊 רק\"ל</string>
+    <string name="planner_filter_rail">🚆 רכבת</string>
+    <string name="planner_filter_place">🏙️ עיר/שכונה</string>
+    <string name="planner_filter_street">🛣️ רחוב/כתובת</string>
+    <string name="planner_countdown_past">מועד עבר</string>
+    <string name="planner_countdown_departing_now">יוצא כעת</string>
+    <string name="planner_countdown_in_hours_mins">עוד %1$d ש\' ו-%2$d דק\'</string>
+    <string name="planner_countdown_tomorrow_at">מחר ב-%1$s</string>
+    <string name="planner_countdown_on_date_at">ב-%1$s %2$s</string>
+    <string name="planner_walk_only_summary">הליכה בלבד</string>
+    <string name="planner_walk_only_summary_meters">הליכה בלבד · כ-%1$d מ\'</string>
+    <string name="planner_nearest_stop_selected">נבחרה התחנה הקרובה: %1$s (תחנה %2$s)</string>
+    <string name="planner_my_current_location">המיקום הנוכחי שלי</string>
+    <string name="planner_location_unavailable_manual">לא ניתן לקבל מיקום כעת. באפשרותך לבחור תחנה או כתובת ידנית.</string>
+    <string name="planner_location_permission_denied_manual">לא ניתנה הרשאת מיקום. באפשרותך לבחור תחנה או כתובת ידנית.</string>
+    <string name="planner_map_pick_origin_banner">בחר תחנה או לחץ לחיצה ארוכה על נקודה כדי להגדיר מוצא</string>
+    <string name="planner_map_pick_dest_banner">בחר תחנה או לחץ לחיצה ארוכה על נקודה כדי להגדיר יעד</string>
+    <string name="planner_map_not_installed_message">חבילת המפה לא הותקנה עדיין במכשיר.\nתכנון הנסיעה בין תחנות וזמני היציאה פועלים גם ללא מפה.</string>
+    <string name="planner_locating">מאתר...</string>
+    <string name="planner_my_location_btn">📍 המיקום שלי</string>
+    <string name="planner_type_origin_label">הקלד מוצא</string>
+    <string name="planner_type_dest_label">הקלד יעד</string>
+    <string name="planner_search_hint_description">הקלד שם/מספר תחנה, כתובת או שם עיר, ובחר מהרשימה את העיר, הרחוב או התחנה הרצויה. בבחירת שם תחנה עם שתי כיוונים המסלול יתוכנן לפי התחנה המתאימה לכיוון הנסיעה</string>
+    <string name="planner_calculating_btn">מחשב מסלול...</string>
+    <string name="planner_search_btn">חפש מסלול</string>
+    <string name="planner_arrival_deadline_missed">לא ניתן להגיע עד לשעה המבוקשת. מוצגת הנסיעה הקרובה ביותר:</string>
+    <string name="planner_walking_on_foot">הליכה רגלית</string>
+    <string name="planner_walking_prefix">הליכה</string>
+    <string name="planner_walk_summary_line">%1$s של כ-%2$d דק\' (%3$d מ\') מ-%4$s ל-%5$s</string>
+    <string name="planner_leg_summary_line">• %1$s (%2$s) %3$s: מ-%4$s ל-%5$s</string>
+    <string name="planner_transfer_walk_dist">כ-%1$d דק\' (%2$d מ\')</string>
+    <string name="planner_transfer_walk_short">קצרה</string>
+    <string name="planner_transfer_walk_summary_line">הליכה %1$s להחלפה מ-%2$s ל-%3$s (המתנה %4$d דק\')</string>
+    <string name="planner_same_stop_transfer_line">• החלפה באותה תחנה (המתנה %1$d דק\')</string>
+    <string name="planner_final_walk_summary_line">הליכה מסכמת כ-%1$d דק\' (%2$d מ\') מ-%3$s ל-%4$s</string>
+    <string name="planner_more_departures">יציאות נוספות: %1$s</string>
+    <string name="planner_show_more_routes">הצג מסלולים נוספים</string>
+
+    <plurals name="planner_countdown_in_minutes">
+        <item quantity="one">עוד דקה</item>
+        <item quantity="other">עוד %1$d דקות</item>
+    </plurals>
+    <plurals name="planner_countdown_in_hours">
+        <item quantity="one">עוד שעה</item>
+        <item quantity="other">עוד %1$d שעות</item>
+    </plurals>
+            
 </resources>
