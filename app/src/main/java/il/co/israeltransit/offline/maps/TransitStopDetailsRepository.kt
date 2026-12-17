@@ -1,6 +1,7 @@
 package il.co.israeltransit.offline.maps
 
 import android.content.Context
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitDatabase
 
 data class TransitStopLine(
@@ -11,13 +12,14 @@ data class TransitStopLine(
 
 class TransitStopDetailsRepository(context: Context) {
 
-    private val database = TransitDatabase(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val database = TransitDatabase(appContext)
 
     fun getLinesForStop(stopId: String): List<TransitStopLine> {
-        require(stopId.isNotBlank()) { "מספר התחנה אינו תקין" }
+        require(stopId.isNotBlank()) { appContext.getString(R.string.stop_details_invalid_stop_id) }
 
         val db = database.openReadOnly()
-            ?: throw IllegalStateException("לא ניתן לפתוח את מאגר התחבורה")
+            ?: throw IllegalStateException(appContext.getString(R.string.db_cannot_open_transit_db))
 
         return db.use { readableDatabase ->
             val result = mutableListOf<TransitStopLine>()
