@@ -652,5 +652,22 @@
         <item quantity="one">עוד שעה</item>
         <item quantity="other">עוד %1$d שעות</item>
     </plurals>
-            
+
+    <string name="map_origin_set_toast">המוצא הוגדר: %1$s. לחץ לחיצה ארוכה או בחר תחנה ליעד.</string>
+    <string name="map_cannot_load_stop_lines">לא ניתן לטעון את הקווים בתחנה</string>
+    <string name="map_still_loading_toast">המפה עדיין נטענת</string>
+    <string name="map_cannot_get_device_location">לא ניתן לקבל את מיקום המכשיר</string>
+    <string name="map_location_permission_denied_toast">לא ניתנה הרשאת מיקום. אפשר להמשיך להשתמש באפליקציה כרגיל.</string>
+    <string name="map_unnamed_stop">תחנה ללא שם</string>
+    <string name="map_destination_coords_label">יעד במפה (%1$s)</string>
+    <string name="map_picked_point_title">נקודה שנבחרה במפה</string>
+    <string name="map_jump_to_city_title">מעבר לעיר</string>
+    <string name="map_search_city_placeholder">חיפוש עיר או יישוב...</string>
+    <string name="map_no_matching_cities">לא נמצאו ערים מתאימות.</string>
+    <string name="map_location_services_unavailable_toast">לא זמינים במכשיר שירותי מיקום. אפשר להמשיך להשתמש באפליקציה כרגיל.</string>
+    <string name="map_search_bar_placeholder">חיפוש רחוב, עיר או תחנה...</string>
+    <string name="map_cities_btn">ערים</string>
+    <string name="map_pending_origin_label">📍 מוצא: %1$s</string>
+    <string name="map_more_actions">לפעולות נוספות</string>
+    <string name="map_set_dest_and_plan_from">🏁 הגדר כיעד וחשב מסלול מ־%1$s</string>
 </resources>
