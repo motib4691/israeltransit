@@ -1,6 +1,7 @@
 package il.co.israeltransit.offline.maps
 
 import android.content.Context
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitDatabase
 
 data class TransitMapStop(
@@ -12,7 +13,8 @@ data class TransitMapStop(
 
 class TransitStopViewportRepository(context: Context) {
 
-    private val database = TransitDatabase(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val database = TransitDatabase(appContext)
 
     companion object {
         private const val DEFAULT_LIMIT = 10_000
@@ -33,27 +35,27 @@ class TransitStopViewportRepository(context: Context) {
     ): List<TransitMapStop> {
 
         require(west.isFinite() && east.isFinite()) {
-            "גבולות האורך אינם תקינים"
+            appContext.getString(R.string.viewport_invalid_lon_bounds)
         }
 
         require(south.isFinite() && north.isFinite()) {
-            "גבולות הרוחב אינם תקינים"
+            appContext.getString(R.string.viewport_invalid_lat_bounds)
         }
 
         require(west in -180.0..180.0 && east in -180.0..180.0) {
-            "ערכי האורך מחוץ לטווח התקין"
+            appContext.getString(R.string.viewport_lon_out_of_range)
         }
 
         require(south in -90.0..90.0 && north in -90.0..90.0) {
-            "ערכי הרוחב מחוץ לטווח התקין"
+            appContext.getString(R.string.viewport_lat_out_of_range)
         }
 
         require(south <= north) {
-            "גבולות הרוחב הפוכים"
+            appContext.getString(R.string.viewport_reversed_lat_bounds)
         }
 
         require(limit in 1..MAX_LIMIT) {
-            "מגבלת מספר התחנות אינה תקינה"
+            appContext.getString(R.string.viewport_invalid_limit)
         }
 
         val longitudeCondition = if (west <= east) {
@@ -91,7 +93,7 @@ class TransitStopViewportRepository(context: Context) {
 
         val db = database.openReadOnly()
             ?: throw IllegalStateException(
-                "לא ניתן לפתוח את מאגר התחבורה"
+                appContext.getString(R.string.db_cannot_open_transit_db)
             )
 
         return db.use { readableDatabase ->
