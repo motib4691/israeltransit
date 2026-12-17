@@ -2,10 +2,12 @@
 package il.co.israeltransit.offline
 
 import android.content.Context
+import android.content.res.Configuration
 import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 
 enum class AppLanguage(val languageTag: String, @StringRes val titleRes: Int) {
     HEBREW("he", R.string.settings_language_hebrew),
@@ -149,7 +151,7 @@ data class ClockChangeAlert(
 
 class TransitSettings(context: Context) {
 
-    private val appContext = context.applicationContext
+    private val appContext = context.applicationContext ?: context
 
     private val preferences = appContext.getSharedPreferences(
         PREFERENCES_NAME,
@@ -184,6 +186,48 @@ class TransitSettings(context: Context) {
         const val DEFAULT_MIN_TRANSFER_MINUTES = 2
         const val DEFAULT_MAX_TRANSFER_WAIT_MINUTES = 0
         const val DEFAULT_ALLOW_WALKING_TRANSFERS = true
+
+        fun resolveLocale(language: AppLanguage): Locale {
+            return Locale.forLanguageTag(language.languageTag)
+        }
+
+        fun getSavedLanguage(context: Context): AppLanguage {
+            val base = context.applicationContext ?: context
+            val prefs = base.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+            val name = prefs.getString(KEY_APP_LANGUAGE, AppLanguage.HEBREW.name)
+            return try {
+                AppLanguage.valueOf(name ?: AppLanguage.HEBREW.name)
+            } catch (_: Exception) {
+                AppLanguage.HEBREW
+            }
+        }
+
+        fun wrapContextWithAppLanguage(base: Context): Context {
+            val language = getSavedLanguage(base)
+            val locale = resolveLocale(language)
+            Locale.setDefault(locale)
+
+            val config = Configuration(base.resources.configuration)
+            config.setLocale(locale)
+            config.setLayoutDirection(locale)
+            return base.createConfigurationContext(config)
+        }
+
+        fun applyLanguageToApplication(
+            context: Context,
+            language: AppLanguage = getSavedLanguage(context)
+        ) {
+            val app = context.applicationContext ?: context
+            val locale = resolveLocale(language)
+            Locale.setDefault(locale)
+
+            val appRes = app.resources
+            val appConfig = Configuration(appRes.configuration)
+            appConfig.setLocale(locale)
+            appConfig.setLayoutDirection(locale)
+            @Suppress("DEPRECATION")
+            appRes.updateConfiguration(appConfig, appRes.displayMetrics)
+        }
     }
 
     var appLanguage: AppLanguage
@@ -191,7 +235,10 @@ class TransitSettings(context: Context) {
             val name = preferences.getString(KEY_APP_LANGUAGE, AppLanguage.HEBREW.name)
             return try { AppLanguage.valueOf(name ?: AppLanguage.HEBREW.name) } catch (_: Exception) { AppLanguage.HEBREW }
         }
-        set(value) { preferences.edit().putString(KEY_APP_LANGUAGE, value.name).apply() }
+        set(value) {
+            preferences.edit().putString(KEY_APP_LANGUAGE, value.name).commit()
+            applyLanguageToApplication(appContext, value)
+        }
 
     var maxTransfers: Int
         get() = preferences.getInt(KEY_MAX_TRANSFERS, DEFAULT_MAX_TRANSFERS).coerceIn(0, 5)
