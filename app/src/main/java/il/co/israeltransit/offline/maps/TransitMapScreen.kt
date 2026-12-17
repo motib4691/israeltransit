@@ -1,12 +1,9 @@
 package il.co.israeltransit.offline.maps
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.ui.res.stringResource
-import il.co.israeltransit.offline.R
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -73,14 +70,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.ui.OperatorTheme
@@ -280,6 +281,8 @@ fun TransitMapScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val searchFocusRequester = remember { FocusRequester() }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    fun bidi(text: String): String = if (isRtl || text.isBlank()) text else "\u2068$text\u2069"
 
     val database = remember(applicationContext) {
         TransitDatabase(applicationContext)
@@ -472,7 +475,7 @@ fun TransitMapScreen(
             updatePickedPinOnMap(null, null)
             Toast.makeText(
                 context,
-                "המוצא הוגדר: ${stop.name}. לחץ לחיצה ארוכה או בחר תחנה ליעד.",
+                context.getString(R.string.map_origin_set_toast, bidi(stop.name)),
                 Toast.LENGTH_SHORT
             ).show()
         } else {
@@ -511,7 +514,7 @@ fun TransitMapScreen(
                 }
             } catch (exception: Exception) {
                 if (selectedStop?.id == stop.id) {
-                    linesError = exception.message ?: "לא ניתן לטעון את הקווים בתחנה"
+                    linesError = exception.message ?: context.getString(R.string.map_cannot_load_stop_lines)
                 }
             } finally {
                 if (selectedStop?.id == stop.id) {
@@ -581,7 +584,7 @@ fun TransitMapScreen(
     fun moveToLocation() {
         val map = activeMap
         if (map == null) {
-            Toast.makeText(context, "המפה עדיין נטענת", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, context.getString(R.string.map_still_loading_toast), Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -590,7 +593,7 @@ fun TransitMapScreen(
                 .onFailure { exception ->
                     Toast.makeText(
                         context,
-                        exception.message ?: "לא ניתן לקבל את מיקום המכשיר",
+                        exception.message ?: context.getString(R.string.map_cannot_get_device_location),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -610,7 +613,7 @@ fun TransitMapScreen(
             } else {
                 Toast.makeText(
                     context,
-                    "לא ניתנה הרשאת מיקום. אפשר להמשיך להשתמש באפליקציה כרגיל.",
+                    context.getString(R.string.map_location_permission_denied_toast),
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -687,7 +690,7 @@ fun TransitMapScreen(
                                 ?.takeIf { !it.isJsonNull }
                                 ?.asString
                                 ?.takeIf { it.isNotBlank() }
-                                ?: "תחנה ללא שם"
+                                ?: context.getString(R.string.map_unnamed_stop)
 
                             val geometry = feature.geometry() as? Point
 
@@ -736,7 +739,7 @@ fun TransitMapScreen(
                                     addressRepository.findNearestPlaceLabel(lat, lon)
                                 }
                                 val destName = nearestLabel?.takeIf { it.isNotBlank() }
-                                    ?: "יעד במפה ($coordsLabel)"
+                                    ?: context.getString(R.string.map_destination_coords_label, coordsLabel)
                                 val destStop = TransitRepository.TransitStop(
                                     stopId = "coord:$lat,$lon",
                                     name = destName,
@@ -753,7 +756,7 @@ fun TransitMapScreen(
 
                         updatePickedPinOnMap(lat, lon)
                         pickedLocation = PickedMapLocation(
-                            title = "נקודה שנבחרה במפה",
+                            title = context.getString(R.string.map_picked_point_title),
                             subtitle = coordsLabel,
                             latitude = lat,
                             longitude = lon
@@ -808,7 +811,7 @@ fun TransitMapScreen(
             onDismissRequest = { showCityJumpDialog = false },
             title = {
                 Text(
-                    text = "מעבר לעיר",
+                    text = stringResource(R.string.map_jump_to_city_title),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -822,7 +825,7 @@ fun TransitMapScreen(
                         value = cityDialogQuery,
                         onValueChange = { cityDialogQuery = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("חיפוש עיר או יישוב...") },
+                        placeholder = { Text(stringResource(R.string.map_search_city_placeholder)) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         trailingIcon = {
@@ -836,7 +839,7 @@ fun TransitMapScreen(
 
                     if (filteredCities.isEmpty()) {
                         Text(
-                            text = "לא נמצאו ערים מתאימות.",
+                            text = stringResource(R.string.map_no_matching_cities),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(8.dp)
@@ -927,7 +930,7 @@ fun TransitMapScreen(
                     if (!locationControl.hasLocationProvider()) {
                         Toast.makeText(
                             context,
-                            "לא זמינים במכשיר שירותי מיקום. אפשר להמשיך להשתמש באפליקציה כרגיל.",
+                            context.getString(R.string.map_location_services_unavailable_toast),
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
@@ -1011,7 +1014,7 @@ fun TransitMapScreen(
                             ) {
                                 if (searchQuery.isEmpty()) {
                                     Text(
-                                        text = "חיפוש רחוב, עיר או תחנה...",
+                                        text = stringResource(R.string.map_search_bar_placeholder),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 14.sp,
                                         maxLines = 1,
@@ -1085,7 +1088,7 @@ fun TransitMapScreen(
                                 ) {
                                     Text("🏙️", fontSize = 14.sp)
                                     Text(
-                                        text = "ערים",
+                                        text = stringResource(R.string.map_cities_btn),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,
@@ -1142,7 +1145,7 @@ fun TransitMapScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "📍 מוצא: ${pendingOrigin!!.name}",
+                                text = stringResource(R.string.map_pending_origin_label, bidi(pendingOrigin!!.name)),
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1511,7 +1514,7 @@ fun TransitMapScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
-                            text = "לפעולות נוספות",
+                            text = stringResource(R.string.map_more_actions),
                             fontSize = 12.5.sp,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
@@ -1613,7 +1616,12 @@ fun TransitMapScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(20.dp)
                                 ) {
-                                    Text("🏁 הגדר כיעד וחשב מסלול מ־${pendingOrigin!!.name}")
+                                    Text(
+                                        stringResource(
+                                            R.string.map_set_dest_and_plan_from,
+                                            bidi(pendingOrigin!!.name)
+                                        )
+                                    )
                                 }
                             }
 
@@ -1711,7 +1719,12 @@ fun TransitMapScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(20.dp)
                             ) {
-                                Text("🏁 הגדר כיעד וחשב מסלול מ־${pendingOrigin!!.name}")
+                                Text(
+                                    stringResource(
+                                        R.string.map_set_dest_and_plan_from,
+                                        bidi(pendingOrigin!!.name)
+                                    )
+                                )
                             }
                         }
 
