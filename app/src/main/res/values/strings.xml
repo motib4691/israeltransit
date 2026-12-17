@@ -735,4 +735,41 @@
     <string name="viewport_lat_out_of_range">ערכי הרוחב מחוץ לטווח התקין</string>
     <string name="viewport_reversed_lat_bounds">גבולות הרוחב הפוכים</string>
     <string name="viewport_invalid_limit">מגבלת מספר התחנות אינה תקינה</string>
+    <string name="route_error_select_origin_dest">יש לבחור תחנת מוצא ותחנת יעד.</string>
+    <string name="route_error_same_stop">תחנת המוצא ותחנת היעד זהות.</string>
+    <string name="route_error_same_address">כתובת המוצא וכתובת היעד זהות.</string>
+    <string name="route_error_invalid_max_transfers">מספר ההחלפות המבוקש אינו תקין (0 עד %1$d).</string>
+    <string name="route_error_invalid_max_results">מספר התוצאות המבוקש אינו תקין.</string>
+    <string name="route_error_oom_loading">אין מספיק זיכרון פנוי במכשיר לטעינת נתוני המסלולים. נסה לסגור אפליקציות אחרות ולנסות שוב.</string>
+    <string name="route_error_loading_network">אירעה שגיאה בטעינת נתוני המסלולים: %1$s</string>
+    <string name="route_error_no_database">לא נמצא מסד נתונים. יש לייבא תחילה את קובץ הנתונים במסך עדכון נתונים.</string>
+    <string name="route_error_empty_patterns">לא נמצאו נתוני מסלולים במאגר. יש לייבא קובץ נתונים תקין.</string>
+    <string name="route_error_stop_inside_city">התחנה שנבחרה נמצאת בתוך %1$s. בתכנון לפי עיר יש לבחור תחנה בעיר אחרת.</string>
+    <string name="route_error_no_active_stops_origin_city">לא נמצאו תחנות פעילות בעיר המוצא שנבחרה.</string>
+    <string name="route_error_origin_stop_not_in_routes">תחנת המוצא אינה מופיעה במסלולי התחבורה.</string>
+    <string name="route_error_no_active_stops_dest_city">לא נמצאו תחנות פעילות בעיר היעד שנבחרה.</string>
+    <string name="route_error_dest_stop_not_in_routes">תחנת היעד אינה מופיעה במסלולי התחבורה.</string>
+    <string name="route_error_no_stops_near_origin">לא נמצאו תחנות תחבורה ציבורית בקרבת כתובת המוצא.</string>
+    <string name="route_error_no_stops_near_dest">לא נמצאו תחנות תחבורה ציבורית בקרבת כתובת היעד.</string>
+    <string name="route_error_oom_routing">אין מספיק זיכרון פנוי במכשיר לחישוב המסלול. נסה לסגור אפליקציות אחרות ולנסות שוב.</string>
+    <string name="route_error_routing_exception">אירעה שגיאה בחישוב המסלול: %1$s</string>
+    <string name="route_error_city_not_recognized">לא ניתן לזהות את העיר שנבחרה.</string>
+    <string name="route_error_same_city">עיר המוצא ועיר היעד זהות.</string>
+    <string name="route_error_no_stops_in_cities">לא נמצאו תחנות תחבורה ציבורית בערים שנבחרו.</string>
+    <string name="route_error_no_direct_bus_city_to_city">לא נמצאו קווי אוטובוס ישירים מ%1$s אל %2$s.</string>
+    <string name="route_error_no_direct_lines_city_to_city">לא נמצאו קווים ישירים מ%1$s אל %2$s.</string>
+    <string name="route_error_no_direct_trips_city_at_time">לא נמצאו נסיעות ישירות מ%1$s אל %2$s במועד המבוקש.</string>
+    <string name="route_error_no_direct_trips_city">לא נמצאו נסיעות ישירות מ%1$s אל %2$s.</string>
+    <string name="route_error_no_bus_only_route">לא נמצא מסלול מתאים באוטובוסים בלבד במועד המבוקש.</string>
+    <string name="route_error_max_transfer_wait_exceeded">לא נמצא מסלול מתאים במגבלת זמן ההמתנה המקסימלית בהחלפה. ניתן להרחיב או לכבות אותה במסך ההגדרות.</string>
+    <string name="route_error_no_direct_routes">לא נמצאו קווים ישירים מתאימים. אפשר לאפשר החלפות במסך ההגדרות.</string>
+
+    <plurals name="route_error_no_route_no_walking_transfers">
+        <item quantity="one">לא נמצא מסלול מתאים ללא הליכה בין תחנות (עד החלפה אחת). באפשרותך לאפשר הליכה בהגדרות.</item>
+        <item quantity="other">לא נמצא מסלול מתאים ללא הליכה בין תחנות (עד %1$d החלפות). באפשרותך לאפשר הליכה בהגדרות.</item>
+    </plurals>
+    <plurals name="route_error_no_route_at_time">
+        <item quantity="one">לא נמצא מסלול מתאים במועד המבוקש (עד החלפה אחת).</item>
+        <item quantity="other">לא נמצא מסלול מתאים במועד המבוקש (עד %1$d החלפות).</item>
+    </plurals>
 </resources>
