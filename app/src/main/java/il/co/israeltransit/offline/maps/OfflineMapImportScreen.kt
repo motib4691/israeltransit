@@ -1,8 +1,5 @@
 package il.co.israeltransit.offline.maps
 
-import androidx.compose.ui.res.stringResource
-import il.co.israeltransit.offline.R
-
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.database.TransitStorage
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +62,7 @@ fun OfflineMapImportScreen(
 
     var statusMessage by remember {
         mutableStateOf(
-            "בחר קובץ PMTiles מהמכשיר כדי להתקין את המפה."
+            context.getString(R.string.map_import_initial_status)
         )
     }
 
@@ -91,7 +90,7 @@ fun OfflineMapImportScreen(
                 succeeded = false
 
                 statusMessage =
-                    "מייבא את קובץ המפה ומאמת אותו. אין לסגור את האפליקציה."
+                    context.getString(R.string.map_import_in_progress)
 
                 val result = withContext(Dispatchers.IO) {
                     mapStorage.importArchive(uri)
@@ -117,7 +116,7 @@ fun OfflineMapImportScreen(
         )
 
         Text(
-            text = "המפה נשמרת באותו מיקום אחסון שנבחר עבור מאגר התחבורה. " +
+            text = stringResource(R.string.map_import_storage_note) + " " +
                 stringResource(R.string.ui_25e18f)
         )
 
@@ -135,15 +134,16 @@ fun OfflineMapImportScreen(
 
                 if (unavailableStorage) {
                     Text(
-                        text = "מיקום האחסון שנבחר אינו זמין. " +
-                            stringResource(R.string.ui_93d994),
+                        text = stringResource(R.string.map_storage_unavailable_reconnect),
                         color = MaterialTheme.colorScheme.error
                     )
                 } else if (mapAvailable) {
                     Text(stringResource(R.string.ui_b1973c))
                     Text(
-                        text = "גודל הקובץ: " +
+                        text = stringResource(
+                            R.string.map_import_file_size,
                             formatMapSize(mapFile.length())
+                        )
                     )
                 } else {
                     Text(stringResource(R.string.ui_b62ba2))
