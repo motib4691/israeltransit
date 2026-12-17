@@ -471,7 +471,15 @@ fun TransitApp(
                             onBack = { navigateHome() },
                             initialOrigin = screen.initialOrigin,
                             initialDestination = screen.initialDestination,
-                            focusDestinationInitially = screen.focusDestination
+                            focusDestinationInitially = screen.focusDestination,
+                            onNavigateToLine = { routeId, lineNumber ->
+                                navigateTo(
+                                    AppScreen.LineSearch(
+                                        initialLineNumber = lineNumber,
+                                        initialRouteId = routeId
+                                    )
+                                )
+                            }
                         )
 
                         is AppScreen.SavedStops -> SavedStopsScreen(
@@ -561,6 +569,8 @@ private data class HomeMenuItemData(
 
 @Composable
 private fun HomeScreen(onNavigate: (AppScreen) -> Unit) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dirArrow = if (isRtl) "←" else "→"
     val items = listOf(
         HomeMenuItemData(stringResource(R.string.ui_b2c126), stringResource(R.string.ui_ebb785), AppScreen.RoutePlanner(), "🧭"),
         HomeMenuItemData(stringResource(R.string.ui_44a8a7), stringResource(R.string.ui_12c6c3), AppScreen.LineSearch(), "🚌"),
@@ -658,7 +668,7 @@ private fun HomeScreen(onNavigate: (AppScreen) -> Unit) {
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = "←",
+                                text = dirArrow,
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold
