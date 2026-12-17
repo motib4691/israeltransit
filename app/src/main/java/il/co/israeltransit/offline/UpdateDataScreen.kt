@@ -60,7 +60,7 @@ private object UpdateDataCoordinator {
         private set
     var progressPercent by mutableIntStateOf(-1)
         private set
-    var statusMessage by mutableStateOf("בחר פעולה לייבוא או עדכון הנתונים.")
+    var statusMessage by mutableStateOf<String?>(null)
         private set
     var refreshVersion by mutableIntStateOf(0)
         private set
@@ -80,14 +80,17 @@ private object UpdateDataCoordinator {
         if (busy) {
             Toast.makeText(
                 appContext,
-                "כבר מתבצע ייבוא נתונים ברקע. יש להמתין לסיומו.",
+                appContext.getString(R.string.update_import_already_in_progress),
                 Toast.LENGTH_LONG
             ).show()
             return
         }
         busy = true
         progressPercent = 0
-        statusMessage = "בודק את הקובץ שנפתח (${displayName ?: "קובץ חיצוני"})..."
+        statusMessage = appContext.getString(
+            R.string.update_checking_opened_file,
+            displayName ?: appContext.getString(R.string.update_external_file)
+        )
 
         val database = TransitDatabase(appContext)
         val mapStorage = OfflineMapStorage(appContext)
@@ -102,11 +105,17 @@ private object UpdateDataCoordinator {
                         mapStorage.importArchive(uri) { pct, msg -> postProgress(pct, msg) }.message
                     }
                     else -> {
-                        "הקובץ שנבחר (${displayName ?: "לא מזוהה"}) אינו תואם למאגר התחבורה או לחבילת המפה של האפליקציה."
+                        appContext.getString(
+                            R.string.update_incompatible_file,
+                            displayName ?: appContext.getString(R.string.update_unrecognized_file)
+                        )
                     }
                 }
             } catch (e: Exception) {
-                "הייבוא נכשל: ${e.message ?: "שגיאה לא ידועה"}"
+                appContext.getString(
+                    R.string.update_import_failed,
+                    e.message ?: appContext.getString(R.string.common_unknown_error)
+                )
             }
 
             withContext(Dispatchers.Main) {
@@ -122,7 +131,7 @@ private object UpdateDataCoordinator {
         if (busy) return
         busy = true
         progressPercent = 0
-        statusMessage = "מתבצע ייבוא של מאגר התחבורה..."
+        statusMessage = appContext.getString(R.string.update_importing_transit_db)
 
         val database = TransitDatabase(appContext)
         scope.launch {
@@ -140,7 +149,7 @@ private object UpdateDataCoordinator {
         if (busy) return
         busy = true
         progressPercent = 0
-        statusMessage = "מתבצעים פריסה ואימות של חבילת המפה הלא-מקוונת..."
+        statusMessage = appContext.getString(R.string.update_extracting_validating_map)
 
         val mapStorage = OfflineMapStorage(appContext)
         scope.launch {
@@ -163,9 +172,9 @@ private object UpdateDataCoordinator {
         busy = true
         progressPercent = 0
         statusMessage = if (doTransit) {
-            "מתחיל ייבוא מקוון של מאגר התחבורה..."
+            appContext.getString(R.string.update_starting_online_transit)
         } else {
-            "מתחיל ייבוא מקוון של חבילת המפה..."
+            appContext.getString(R.string.update_starting_online_map)
         }
 
         val database = TransitDatabase(appContext)
@@ -174,7 +183,7 @@ private object UpdateDataCoordinator {
         scope.launch {
             val messages = mutableListOf<String>()
             if (doTransit) {
-                postProgress(0, "מתחיל ייבוא מקוון של מאגר התחבורה...")
+                postProgress(0, appContext.getString(R.string.update_starting_online_transit))
                 val res = database.importDatabaseFromUrl(TRANSIT_DATA_URL) { pct, msg ->
                     postProgress(pct, msg)
                 }
@@ -183,7 +192,7 @@ private object UpdateDataCoordinator {
             }
 
             if (doMap) {
-                postProgress(0, "מתחיל ייבוא מקוון של חבילת המפה...")
+                postProgress(0, appContext.getString(R.string.update_starting_online_map))
                 val res = mapStorage.importArchiveFromUrl(OFFLINE_MAP_URL) { pct, msg ->
                     postProgress(pct, msg)
                 }
@@ -210,9 +219,9 @@ private object UpdateDataCoordinator {
         if (!needsMigration) {
             val success = storage.selectLocation(locationId)
             statusMessage = if (success) {
-                "מיקום האחסון הוגדר ל: $locationLabel. הקבצים שייובאו יישמרו כאן."
+                appContext.getString(R.string.update_storage_location_set, locationLabel)
             } else {
-                "לא ניתן היה להגדיר את מיקום האחסון שנבחר."
+                appContext.getString(R.string.update_cannot_set_storage_location)
             }
             refreshVersion++
             return
@@ -220,7 +229,7 @@ private object UpdateDataCoordinator {
 
         busy = true
         progressPercent = 0
-        statusMessage = "מתחיל העברת קבצים אל $locationLabel..."
+        statusMessage = appContext.getString(R.string.update_starting_migration, locationLabel)
         val migration = TransitStorageMigration(appContext)
 
         scope.launch {
@@ -340,7 +349,7 @@ fun UpdateDataScreen(
 
     val busy = UpdateDataCoordinator.busy
     val progressPercent = UpdateDataCoordinator.progressPercent
-    val statusMessage = UpdateDataCoordinator.statusMessage
+    val statusMessage = UpdateDataCoordinator.statusMessage ?: stringResource(R.string.update_status_default)
     val refreshVersion = UpdateDataCoordinator.refreshVersion
 
     var showInfoDialog by remember { mutableStateOf(false) }
@@ -396,11 +405,14 @@ fun UpdateDataScreen(
             pickerLaunch()
         } catch (_: ActivityNotFoundException) {
             UpdateDataCoordinator.setStatusNotice(
-                "במכשיר זה חסום סייר הקבצים המובנה של אנדרואיד. ניתן לפתוח את קובץ הנתונים דרך סייר הקבצים הרגיל באמצעות האפשרות 'פתח באמצעות' ולבחור באפליקציה זו, או להשתמש בייבוא המקוון."
+                context.getString(R.string.update_file_picker_blocked)
             )
         } catch (e: Exception) {
             UpdateDataCoordinator.setStatusNotice(
-                "לא ניתן לפתוח את בורר הקבצים: ${e.message ?: "שגיאה לא ידועה"}"
+                context.getString(
+                    R.string.update_cannot_open_file_picker,
+                    e.message ?: context.getString(R.string.common_unknown_error)
+                )
             )
         }
     }
@@ -425,7 +437,7 @@ fun UpdateDataScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "האפליקציה פועלת במצב אופליין מלא על סמך קבצי נתונים המותקנים במכשיר. ניתן לעדכן ישירות מהכפתור המקוון במסך זה או להוריד ולהתקין ידנית:",
+                        text = stringResource(R.string.update_info_intro),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -454,7 +466,7 @@ fun UpdateDataScreen(
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text(
-                                text = "במכשירים ללא סייר מסמכים מובנה, ניתן ללחוץ על הקובץ בסייר קבצים רגיל ולבחור 'פתח באמצעות' ← IsraelOfflineTransit.",
+                                text = stringResource(R.string.update_info_open_with_hint),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -488,7 +500,11 @@ fun UpdateDataScreen(
                             FilledTonalButton(
                                 onClick = {
                                     clipboardManager.setText(AnnotatedString(TRANSIT_DATA_URL))
-                                    Toast.makeText(context, "קישור נתוני התחבורה הועתק ללוח", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.update_transit_url_copied),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 },
                                 shape = RoundedCornerShape(20.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -520,7 +536,11 @@ fun UpdateDataScreen(
                             FilledTonalButton(
                                 onClick = {
                                     clipboardManager.setText(AnnotatedString(OFFLINE_MAP_URL))
-                                    Toast.makeText(context, "קישור חבילת המפה הועתק ללוח", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.update_map_url_copied),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 },
                                 shape = RoundedCornerShape(20.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -536,7 +556,7 @@ fun UpdateDataScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "הוראות למכשירים ללא חיבור אינטרנט: העתיקו את הקישורים מכאן והדביקו בדפדפן במחשב המחובר לאינטרנט. לאחר ההורדה, העבירו את הקבצים למכשיר ויבאו אותם לתוך האפליקציה. בסיום הייבוא ניתן למחוק את הקבצים שהורדתם כדי לפנות מקום בזיכרון. הקישורים מורידים תמיד את קבצי הנתונים המעודכנים ביותר.",
+                            text = stringResource(R.string.update_info_offline_transfer_instructions),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(10.dp)
@@ -558,7 +578,7 @@ fun UpdateDataScreen(
             onDismissRequest = { showOnlineImportDialog = false },
             title = {
                 Text(
-                    text = "ייבוא נתונים חד פעמי במצב מקוון",
+                    text = stringResource(R.string.update_online_dialog_title),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -566,7 +586,7 @@ fun UpdateDataScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "בחר אילו קבצים לייבא כעת ישירות מ־GitHub. הפריסה וההתקנה מתבצעות ישירות מבלי לשמור קבצי התקנה במכשיר:",
+                        text = stringResource(R.string.update_online_dialog_desc),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -580,8 +600,16 @@ fun UpdateDataScreen(
                             onCheckedChange = { onlineSelectTransit = it }
                         )
                         Column {
-                            Text("מאגר תחבורה ולוחות זמנים", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            Text("לוחות זמנים, קווים ותחנות (israel-transit)", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                stringResource(R.string.update_online_transit_title),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                stringResource(R.string.update_online_transit_subtitle),
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.outline
+                            )
                         }
                     }
 
@@ -594,8 +622,16 @@ fun UpdateDataScreen(
                             onCheckedChange = { onlineSelectMap = it }
                         )
                         Column {
-                            Text("חבילת מפה, כתובות והליכה", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            Text("קובץ גדול — מומלץ בחיבור Wi-Fi", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                stringResource(R.string.update_online_map_title),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                stringResource(R.string.update_online_map_subtitle),
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.outline
+                            )
                         }
                     }
                 }
@@ -611,12 +647,12 @@ fun UpdateDataScreen(
                         UpdateDataCoordinator.startOnlineImport(appContext, doTransit, doMap)
                     }
                 ) {
-                    Text("התחל ייבוא")
+                    Text(stringResource(R.string.update_start_import_btn))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showOnlineImportDialog = false }) {
-                    Text("ביטול")
+                    Text(stringResource(R.string.ui_5fac05))
                 }
             }
         )
@@ -659,7 +695,7 @@ fun UpdateDataScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Text(
-                text = "ℹ️ מידע וקישורים",
+                text = stringResource(R.string.update_info_and_links_btn),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -720,17 +756,17 @@ fun UpdateDataScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             StatMiniTile(
-                                label = "תחנות",
+                                label = stringResource(R.string.update_stat_stops),
                                 value = numberFormatter.format(stats.stopCount),
                                 modifier = Modifier.weight(1f)
                             )
                             StatMiniTile(
-                                label = "קווים",
+                                label = stringResource(R.string.update_stat_routes),
                                 value = numberFormatter.format(stats.routeCount),
                                 modifier = Modifier.weight(1f)
                             )
                             StatMiniTile(
-                                label = "נסיעות",
+                                label = stringResource(R.string.update_stat_trips),
                                 value = numberFormatter.format(stats.tripCount),
                                 modifier = Modifier.weight(1f)
                             )
@@ -830,7 +866,7 @@ fun UpdateDataScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Text(
-                text = "🌐 ייבוא חד פעמי במצב מקוון",
+                text = stringResource(R.string.update_online_import_btn),
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -870,7 +906,10 @@ fun UpdateDataScreen(
                         Column(modifier = Modifier.padding(start = 6.dp)) {
                             Text(loc.label, fontSize = 14.sp)
                             Text(
-                                text = "מקום פנוי: ${formatDiskSize(loc.availableBytes)}",
+                                text = stringResource(
+                                    R.string.update_available_space,
+                                    formatDiskSize(loc.availableBytes)
+                                ),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.outline
                             )
