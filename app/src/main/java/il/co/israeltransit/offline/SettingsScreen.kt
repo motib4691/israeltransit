@@ -102,6 +102,120 @@ private val FALLBACK_ISRAEL_CITIES = listOf(
     "יהוד-מונוסון", "אור יהודה", "קריית אונו", "נשר", "מגדל העמק", "יקנעם עילית", "אריאל"
 )
 
+private fun normalizeCityLookupKey(name: String): String {
+    return name.replace("[\"'״׳\\-–\\s]".toRegex(), "").trim().lowercase()
+}
+
+private val ISRAEL_CITY_ENGLISH_BY_NORM = mapOf(
+    "ירושלים" to "Jerusalem",
+    "תלאביביפו" to "Tel Aviv-Yafo",
+    "תלאביב" to "Tel Aviv",
+    "חיפה" to "Haifa",
+    "ראשוןלציון" to "Rishon LeZion",
+    "פתחתקווה" to "Petah Tikva",
+    "פתחתקוה" to "Petah Tikva",
+    "אשדוד" to "Ashdod",
+    "נתניה" to "Netanya",
+    "בניברק" to "Bnei Brak",
+    "בארשבע" to "Be'er Sheva",
+    "חולון" to "Holon",
+    "רמתגן" to "Ramat Gan",
+    "אשקלון" to "Ashkelon",
+    "רחובות" to "Rehovot",
+    "בתים" to "Bat Yam",
+    "ביתשמש" to "Beit Shemesh",
+    "כפרסבא" to "Kfar Saba",
+    "הרצליה" to "Herzliya",
+    "חדרה" to "Hadera",
+    "מודיעיןמכביםרעות" to "Modi'in-Maccabim-Re'ut",
+    "מודיעין" to "Modi'in",
+    "רעננה" to "Ra'anana",
+    "הודהשרון" to "Hod HaSharon",
+    "רמתהשרון" to "Ramat HaSharon",
+    "גבעתיים" to "Givatayim",
+    "ראשהעין" to "Rosh HaAyin",
+    "לוד" to "Lod",
+    "רמלה" to "Ramla",
+    "יבנה" to "Yavne",
+    "נסציונה" to "Ness Ziona",
+    "מודיעיןעילית" to "Modi'in Illit",
+    "ביתרעילית" to "Beitar Illit",
+    "אלעד" to "El'ad",
+    "מעלהאדומים" to "Ma'ale Adumim",
+    "נצרת" to "Nazareth",
+    "נוףהגליל" to "Nof HaGalil",
+    "נצרתעילית" to "Nof HaGalil",
+    "עפולה" to "Afula",
+    "טבריה" to "Tiberias",
+    "צפת" to "Safed",
+    "כרמיאל" to "Karmiel",
+    "עכו" to "Acre (Akko)",
+    "נהריה" to "Nahariya",
+    "קרייתשמונה" to "Kiryat Shmona",
+    "קריתשמונה" to "Kiryat Shmona",
+    "קרייתגת" to "Kiryat Gat",
+    "קריתגת" to "Kiryat Gat",
+    "קרייתאתא" to "Kiryat Ata",
+    "קריתאתא" to "Kiryat Ata",
+    "קרייתמוצקין" to "Kiryat Motzkin",
+    "קריתמוצקין" to "Kiryat Motzkin",
+    "קרייתביאליק" to "Kiryat Bialik",
+    "קריתביאליק" to "Kiryat Bialik",
+    "קרייתים" to "Kiryat Yam",
+    "קריתים" to "Kiryat Yam",
+    "נתיבות" to "Netivot",
+    "אופקים" to "Ofakim",
+    "שדרות" to "Sderot",
+    "דימונה" to "Dimona",
+    "ערד" to "Arad",
+    "אילת" to "Eilat",
+    "עראבה" to "Arraba",
+    "טמרה" to "Tamra",
+    "שפרעם" to "Shefar'am",
+    "אוםאלפחם" to "Umm al-Fahm",
+    "רהט" to "Rahat",
+    "טייבה" to "Tayibe",
+    "קלנסווה" to "Qalansawe",
+    "באקהאלגרבייה" to "Baqa al-Gharbiyye",
+    "מבשרתציון" to "Mevaseret Zion",
+    "גבעתשמואל" to "Giv'at Shmuel",
+    "יהודמונוסון" to "Yehud-Monosson",
+    "יהוד" to "Yehud",
+    "אוריהודה" to "Or Yehuda",
+    "קרייתאונו" to "Kiryat Ono",
+    "קריתאונו" to "Kiryat Ono",
+    "נשר" to "Nesher",
+    "מגדלהעמק" to "Migdal HaEmek",
+    "יקנעםעילית" to "Yokneam Illit",
+    "אריאל" to "Ariel",
+    "ביתשאן" to "Beit She'an",
+    "מעלותתרשיחא" to "Ma'alot-Tarshiha",
+    "טירתכרמל" to "Tirat Carmel",
+    "אורעקיבא" to "Or Akiva",
+    "קרייתמלאכי" to "Kiryat Malakhi",
+    "קריתמלאכי" to "Kiryat Malakhi",
+    "שוהם" to "Shoham",
+    "גדרה" to "Gedera",
+    "גניתקווה" to "Ganei Tikva",
+    "בנימינהגבעתעדה" to "Binyamina-Giv'at Ada",
+    "זכרוןיעקב" to "Zikhron Ya'akov",
+    "קדימהצורן" to "Kadima-Zoran",
+    "ירוחם" to "Yeruham",
+    "מצפהרמון" to "Mitzpe Ramon"
+)
+
+private fun formatCityForDisplay(city: String, isEnglish: Boolean): String {
+    if (!isEnglish) return city
+    val englishName = ISRAEL_CITY_ENGLISH_BY_NORM[normalizeCityLookupKey(city)]
+    return if (englishName != null) "$englishName ($city)" else city
+}
+
+private fun cityMatchesQuery(city: String, query: String): Boolean {
+    if (city.contains(query, ignoreCase = true)) return true
+    val englishName = ISRAEL_CITY_ENGLISH_BY_NORM[normalizeCityLookupKey(city)] ?: return false
+    return englishName.contains(query, ignoreCase = true)
+}
+
 @Composable
 private fun <T> CompactSegmentedBar(
     items: List<Pair<T, String>>,
@@ -362,6 +476,7 @@ fun SettingsScreen(
     val addressRepository = remember(context) { AddressSearchRepository(context) }
 
     var appLanguage by remember { mutableStateOf(settings.appLanguage) }
+    val isEnglish = appLanguage == AppLanguage.ENGLISH
     var maxTransfers by remember { mutableIntStateOf(settings.maxTransfers) }
     var minTransferMinutes by remember { mutableIntStateOf(settings.minTransferMinutes) }
     var maxTransferWaitMinutes by remember { mutableIntStateOf(settings.maxTransferWaitMinutes) }
@@ -442,7 +557,7 @@ fun SettingsScreen(
         val filteredCities = remember(availableCities, citySearchQuery) {
             val q = citySearchQuery.trim()
             if (q.isEmpty()) availableCities
-            else availableCities.filter { it.contains(q, ignoreCase = true) }
+            else availableCities.filter { cityMatchesQuery(it, q) }
         }
 
         AlertDialog(
@@ -518,7 +633,7 @@ fun SettingsScreen(
                                     }
                             ) {
                                 Text(
-                                    text = city,
+                                    text = formatCityForDisplay(city, isEnglish),
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -976,7 +1091,11 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = homeCity.ifBlank { stringResource(R.string.settings_no_home_city_selected) },
+                                text = if (homeCity.isBlank()) {
+                                    stringResource(R.string.settings_no_home_city_selected)
+                                } else {
+                                    formatCityForDisplay(homeCity, isEnglish)
+                                },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.5.sp,
                                 color = if (homeCity.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
