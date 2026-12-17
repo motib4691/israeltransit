@@ -64,9 +64,9 @@ fun DepartureDateTimePicker(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val options = listOf(
-                    RouteTimeMode.NOW to "עכשיו",
-                    RouteTimeMode.DEPART_AT to "שעת יציאה",
-                    RouteTimeMode.ARRIVE_BY to "שעת הגעה"
+                    RouteTimeMode.NOW to stringResource(R.string.ui_62c60a),
+                    RouteTimeMode.DEPART_AT to stringResource(R.string.picker_depart_at),
+                    RouteTimeMode.ARRIVE_BY to stringResource(R.string.picker_arrive_by)
                 )
 
                 options.forEachIndexed { index, (itemMode, label) ->
@@ -115,15 +115,17 @@ fun DepartureDateTimePicker(
             }
         }
 
-        val prefixLabel = if (mode == RouteTimeMode.ARRIVE_BY) {
-            "מועד הגעה"
-        } else {
-            "מועד יציאה"
-        }
+        val prefixLabel = stringResource(
+            if (mode == RouteTimeMode.ARRIVE_BY) R.string.picker_arrival_time_label else R.string.ui_7bf5fc
+        )
 
         Text(
-            text = "$prefixLabel: ${value.format(departureDateFormatter)} בשעה " +
-                value.format(departureTimeFormatter),
+            text = stringResource(
+                R.string.picker_selected_datetime_format,
+                prefixLabel,
+                value.format(departureDateFormatter),
+                value.format(departureTimeFormatter)
+            ),
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface
