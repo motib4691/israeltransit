@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
 import com.google.gson.JsonObject
+import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitDatabase
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
@@ -98,7 +99,7 @@ object TransitStopMapLayer {
             }
 
             if (style.getSource(SOURCE_ID) == null) {
-                installLayers(style)
+                installLayers(appContext, style)
             }
 
             registerCameraListener(
@@ -130,7 +131,7 @@ object TransitStopMapLayer {
                 }
             }, 400L)
         } catch (exception: Exception) {
-            onError(exception.message ?: "לא ניתן להתקין את שכבת התחנות")
+            onError(exception.message ?: appContext.getString(R.string.map_stops_layer_install_failed))
         }
     }
 
@@ -282,7 +283,7 @@ object TransitStopMapLayer {
                         source.setGeoJson(collection)
                     } catch (exception: Exception) {
                         if (sequence.get() == requestId) {
-                            onError(exception.message ?: "לא ניתן לעדכן את התחנות במפה")
+                            onError(exception.message ?: context.getString(R.string.map_stops_layer_update_failed))
                         }
                     }
                 }
@@ -290,7 +291,7 @@ object TransitStopMapLayer {
                 if (sequence.get() == requestId) {
                     mainHandler.post {
                         if (sequence.get() == requestId) {
-                            onError(exception.message ?: "טעינת התחנות נכשלה")
+                            onError(exception.message ?: context.getString(R.string.map_stops_layer_load_failed))
                         }
                     }
                 }
@@ -410,9 +411,9 @@ object TransitStopMapLayer {
         }
     }
 
-    private fun installLayers(style: Style) {
+    private fun installLayers(context: Context, style: Style) {
         check(style.getSource(SOURCE_ID) == null) {
-            "מקור התחנות כבר קיים במפה"
+            context.getString(R.string.map_stops_source_already_exists)
         }
 
         val options = GeoJsonOptions()
