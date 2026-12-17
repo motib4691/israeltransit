@@ -1,0 +1,196 @@
+name: Build Compact Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-compact-apk-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Compact APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout app repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure persistent debug keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.android
+
+          if [ ! -f "app/debug.keystore" ]; then
+            echo "Creating permanent debug keystore for consistent APK signatures..."
+            keytool -genkeypair \
+              -alias androiddebugkey \
+              -keypass android \
+              -keystore app/debug.keystore \
+              -storepass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000
+
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add app/debug.keystore
+            git commit -m "Add permanent debug keystore [skip ci]" || true
+            git push || true
+          fi
+
+          cp app/debug.keystore ~/.android/debug.keystore
+          echo "Persistent debug keystore is ready and active."
+
+      - name: Prepare offline Hebrew map fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FONT_DIR="app/src/main/assets/glyphs/Noto Sans Regular"
+          mkdir -p "$FONT_DIR"
+
+          BASE_URL="https://raw.githubusercontent.com/protomaps/basemaps-assets/main/fonts/Noto%20Sans%20Regular"
+
+          curl --fail --location --retry 3 \
+            "$BASE_URL/0-255.pbf" \
+            --output "$FONT_DIR/0-255.pbf"
+
+          curl --fail --location --retry 3 \
+            "$BASE_URL/1280-1535.pbf" \
+            --output "$FONT_DIR/1280-1535.pbf"
+
+          for RANGE in "256-511" "1536-1791" "8192-8447"; do
+            curl --fail --location --retry 3 \
+              "$BASE_URL/$RANGE.pbf" \
+              --output "$FONT_DIR/$RANGE.pbf" || true
+          done
+
+          test -s "$FONT_DIR/0-255.pbf"
+          test -s "$FONT_DIR/1280-1535.pbf"
+
+          echo "Offline Latin and Hebrew glyphs prepared."
+
+      - name: Locate Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          test -d "$ANDROID_HOME" || {
+            echo "::error::Android SDK directory not found."
+            exit 1
+          }
+
+      - name: Install Android SDK components
+        run: |
+          set -e
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -name sdkmanager -type f 2>/dev/null | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found."
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+          "$SDKMANAGER" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            >/dev/null
+
+      - name: Validate Android Manifest XML
+        run: |
+          python3 - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          path = "app/src/main/AndroidManifest.xml"
+
+          try:
+              ET.parse(path)
+              print("Manifest XML is valid.")
+          except (ET.ParseError, OSError) as error:
+              print(f"::error file={path}::Invalid manifest: {error}")
+              sys.exit(1)
+          PY
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Build compact release APK
+        run: |
+          set -o pipefail
+          gradle assembleCompactRelease --console=plain --no-daemon \
+            --max-workers=2 \
+            -Dorg.gradle.logging.stacktrace=internal \
+            2>&1 | tail -n 120
+
+      - name: Inspect APK size breakdown
+        run: |
+          python3 - <<'PY'
+          import os
+          import zipfile
+          from collections import defaultdict
+
+          apk_path = "app/build/outputs/apk/compactRelease/app-compactRelease.apk"
+          if not os.path.isfile(apk_path):
+              raise SystemExit(f"APK not found at {apk_path}")
+
+          total_mb = os.path.getsize(apk_path) / (1024 * 1024)
+          print(f"Total APK size: {total_mb:.2f} MB ({os.path.getsize(apk_path):,} bytes)")
+
+          buckets = defaultdict(lambda: [0, 0])
+          abi_buckets = defaultdict(lambda: [0, 0])
+
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              for info in zf.infolist():
+                  name = info.filename
+                  if name.startswith("lib/"):
+                      parts = name.split("/")
+                      bucket = "lib/"
+                      if len(parts) >= 2:
+                          abi_buckets[parts[1]][0] += info.compress_size
+                          abi_buckets[parts[1]][1] += info.file_size
+                  elif name.startswith("assets/"):
+                      bucket = "assets/"
+                  elif name.startswith("res/"):
+                      bucket = "res/"
+                  elif name.endswith(".dex"):
+                      bucket = "classes*.dex"
+                  elif name.startswith("META-INF/"):
+                      bucket = "META-INF/"
+                  else:
+                      bucket = "other"
+                  buckets[bucket][0] += info.compress_size
+                  buckets[bucket][1] += info.file_size
+
+          print("\n--- Breakdown by section (compressed -> uncompressed) ---")
+          for k, (comp, uncomp) in sorted(buckets.items(), key=lambda x: -x[1][0]):
+              print(f"{k:15s}: {comp/(1024*1024):6.2f} MB  (uncompressed: {uncomp/(1024*1024):6.2f} MB)")
+
+          if abi_buckets:
+              print("\n--- Breakdown by CPU ABI inside lib/ ---")
+              for abi, (comp, uncomp) in sorted(abi_buckets.items(), key=lambda x: -x[1][0]):
+                  print(f"{abi:15s}: {comp/(1024*1024):6.2f} MB  (uncompressed: {uncomp/(1024*1024):6.2f} MB)")
+          PY
+
+      - name: Upload Compact APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: israel-transit-compact-apk
+          path: app/build/outputs/apk/compactRelease/app-compactRelease.apk
+          if-no-files-found: error
+          retention-days: 30
