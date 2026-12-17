@@ -1,7 +1,5 @@
 package il.co.israeltransit.offline
 
-import androidx.compose.ui.res.stringResource
-
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -23,9 +21,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -172,7 +171,10 @@ fun SavedStopsScreen(
             },
             title = {
                 Text(
-                    text = if (isEditing) "שינוי שם התחנה" else "שמירת תחנה",
+                    text = stringResource(
+                        if (isEditing) R.string.saved_stops_rename_dialog_title
+                        else R.string.saved_stops_save_dialog_title
+                    ),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -327,7 +329,12 @@ fun SavedStopsScreen(
                             shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (alreadySaved) "עדכון השם האישי" else "⭐ הוספה לתחנות שלי")
+                            Text(
+                                stringResource(
+                                    if (alreadySaved) R.string.saved_stops_update_custom_name
+                                    else R.string.saved_stops_add_to_my_stops
+                                )
+                            )
                         }
                     }
                 }
