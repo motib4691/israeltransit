@@ -8,6 +8,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import il.co.israeltransit.offline.R
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import org.maplibre.android.camera.CameraPosition
@@ -60,11 +61,15 @@ class TransitMyLocationControl(context: Context) {
     suspend fun getCurrentLocation(): Result<Location> {
         return try {
             if (!hasLocationProvider()) {
-                throw IllegalStateException("במכשיר זה לא זמינים שירותי מיקום.")
+                throw IllegalStateException(
+                    appContext.getString(R.string.location_services_unavailable)
+                )
             }
 
             if (!hasLocationPermission()) {
-                throw SecurityException("לא ניתנה הרשאת מיקום.")
+                throw SecurityException(
+                    appContext.getString(R.string.location_permission_denied)
+                )
             }
 
             val location = withTimeout(15_000L) {
@@ -74,7 +79,7 @@ class TransitMyLocationControl(context: Context) {
             require(
                 location.latitude in -90.0..90.0 && location.longitude in -180.0..180.0
             ) {
-                "התקבל מיקום לא תקין"
+                appContext.getString(R.string.location_invalid_received)
             }
 
             Result.success(location)
@@ -165,7 +170,9 @@ class TransitMyLocationControl(context: Context) {
                 fineGranted && LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
                 LocationManager.NETWORK_PROVIDER in providers -> LocationManager.NETWORK_PROVIDER
                 else -> null
-            } ?: throw IllegalStateException("לא נמצא ספק מיקום המתאים להרשאות שניתנו")
+            } ?: throw IllegalStateException(
+                appContext.getString(R.string.location_no_matching_provider)
+            )
 
             val listener = object : LocationListener {
                 override fun onLocationChanged(location: Location) {
