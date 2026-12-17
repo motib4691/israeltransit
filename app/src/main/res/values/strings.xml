@@ -577,7 +577,7 @@
     <string name="ui_8600ec">תכנון נסיעה</string>
     <string name="ui_5df3e9">העדפת אמצעי תחבורה:</string>
     <string name="ui_d406f3">בעת בחירת \'העדפת רכבת\', יוצגו חלופות אוטובוס מצוינות במידה ואין רכבת מתאימה.</string>
-    <string name="ui_4b719f">כמות החלxxx xxxxx מבוקשת:</string>
+    <string name="ui_4b719f">כמות החלפות מרבית מבוקשת:</string>
     <string name="ui_0b906f">נסיעה ישירה בלבד (ללא החלפות)</string>
     <string name="ui_11c0f3">ישיר</string>
     <string name="ui_91a886">3 (ברירת מחדל)</string>
@@ -614,7 +614,7 @@
     <string name="sort_pref_fastest_title">המהיר ביותר</string>
     <string name="sort_pref_fastest_desc">המסלולים עם משך הנסיעה הקצר ביותר</string>
     <string name="sort_pref_direct_title">ישיר</string>
-    <string name="sort_pref_direct_desc">עדיפות למסלולים עם כמה שפחות החלxxx	xxxx/string>
+    <string name="sort_pref_direct_desc">עדיפות למסלולים עם כמה שפחות החלפות</string>
     <string name="settings_transfer_wait_times_title">זמני המתנה בהחלפה</string>
     <string name="settings_max_transfer_wait_label">מקסימום זמן המתנה בהחלפה (אופציונלי):</string>
     <string name="settings_max_transfer_wait_off">כבוי (ללא הגבלת מקסימום)</string>
@@ -668,7 +668,7 @@
     <string name="font_scale_normal">רגיל</string>
     <string name="font_scale_large">גדול</string>
     <string name="font_scale_extra_large">גדול מאוד</string>
-    <string name="settings_density_label">צפיxxx xxxxx בכרטיסיות</string>
+    <string name="settings_density_label">צפיפות תצוגה בכרטיסיות</string>
     <string name="density_comfortable">מרווחת (רגילה)</string>
     <string name="density_compact">קומפקטית</string>
     <string name="settings_high_contrast_title">מצב ניגודיות גבוהה</string>
