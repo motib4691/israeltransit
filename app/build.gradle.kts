@@ -33,6 +33,7 @@ android {
             initWith(getByName("release"))
             isMinifyEnabled = true
             isShrinkResources = true
+            isCrunchPngs = false
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
