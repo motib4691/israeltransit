@@ -12,6 +12,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import il.co.israeltransit.offline.R
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
@@ -116,11 +117,11 @@ fun OfflineMapView(
 
         if (!file.exists() || !file.isFile) {
             currentOnMapError.value?.invoke(
-                "קובץ המפה אינו נמצא"
+                context.getString(R.string.map_view_file_not_found)
             )
         } else if (!file.canRead() || file.length() <= 0L) {
             currentOnMapError.value?.invoke(
-                "קובץ המפה ריק או שאינו ניתן לקריאה"
+                context.getString(R.string.map_view_file_empty_unreadable)
             )
         } else {
             mapView.getMapAsync { map ->
@@ -165,7 +166,7 @@ fun OfflineMapView(
                     if (!disposed) {
                         currentOnMapError.value?.invoke(
                             exception.message
-                                ?: "שגיאה בטעינת המפה"
+                                ?: context.getString(R.string.map_view_load_error)
                         )
                     }
                 }
