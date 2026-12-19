@@ -3,6 +3,8 @@ package il.co.israeltransit.offline
 
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
+import android.os.LocaleList
 import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import java.time.Instant
@@ -202,15 +204,47 @@ class TransitSettings(context: Context) {
             }
         }
 
-        fun wrapContextWithAppLanguage(base: Context): Context {
-            val language = getSavedLanguage(base)
+        fun createLanguageOverrideConfiguration(
+            context: Context,
+            language: AppLanguage = getSavedLanguage(context)
+        ): Configuration {
+            val locale = resolveLocale(language)
+            Locale.setDefault(locale)
+
+            return Configuration().apply {
+                setLocale(locale)
+                setLocales(LocaleList(locale))
+                setLayoutDirection(locale)
+            }
+        }
+
+        fun wrapContextWithAppLanguage(
+            base: Context,
+            language: AppLanguage = getSavedLanguage(base)
+        ): Context {
             val locale = resolveLocale(language)
             Locale.setDefault(locale)
 
             val config = Configuration(base.resources.configuration)
             config.setLocale(locale)
+            config.setLocales(LocaleList(locale))
             config.setLayoutDirection(locale)
             return base.createConfigurationContext(config)
+        }
+
+        fun applyLanguageToResources(
+            resources: Resources,
+            language: AppLanguage
+        ) {
+            val locale = resolveLocale(language)
+            Locale.setDefault(locale)
+
+            val config = Configuration(resources.configuration)
+            config.setLocale(locale)
+            config.setLocales(LocaleList(locale))
+            config.setLayoutDirection(locale)
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(config, resources.displayMetrics)
         }
 
         fun applyLanguageToApplication(
@@ -218,15 +252,7 @@ class TransitSettings(context: Context) {
             language: AppLanguage = getSavedLanguage(context)
         ) {
             val app = context.applicationContext ?: context
-            val locale = resolveLocale(language)
-            Locale.setDefault(locale)
-
-            val appRes = app.resources
-            val appConfig = Configuration(appRes.configuration)
-            appConfig.setLocale(locale)
-            appConfig.setLayoutDirection(locale)
-            @Suppress("DEPRECATION")
-            appRes.updateConfiguration(appConfig, appRes.displayMetrics)
+            applyLanguageToResources(app.resources, language)
         }
     }
 
