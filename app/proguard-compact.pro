@@ -51,3 +51,6 @@
 -dontwarn org.openjsse.**
 -dontwarn kotlinx.coroutines.**
 -dontwarn kotlin.**
+-dontwarn aQute.bnd.annotation.**
+-dontwarn com.ctc.wstx.**
+-dontwarn org.codehaus.stax2.**
