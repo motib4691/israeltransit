@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
@@ -170,14 +172,14 @@ data class IncomingImportRequest(
 
 class MainActivity : ComponentActivity() {
 
-    private var incomingImportState by mutableStateOf<IncomingImportRequest?>(null)
-
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(TransitSettings.wrapContextWithAppLanguage(newBase))
+        applyOverrideConfiguration(TransitSettings.createLanguageOverrideConfiguration(newBase))
+        super.attachBaseContext(newBase)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         TransitSettings.applyLanguageToApplication(this)
+        TransitSettings.applyLanguageToResources(resources, TransitSettings.getSavedLanguage(this))
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             extractIncomingImport(intent)?.let { incomingImportState = it }
@@ -366,10 +368,15 @@ fun TransitApp(
     } else {
         LayoutDirection.Rtl
     }
+    val localizedContext = remember(context, settings.appLanguage) {
+        TransitSettings.wrapContextWithAppLanguage(context, settings.appLanguage)
+    }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides layoutDirection,
-        LocalDensity provides customDensity
+        LocalDensity provides customDensity,
+        LocalResources provides localizedContext.resources,
+        LocalConfiguration provides localizedContext.resources.configuration
     ) {
         MaterialTheme(colorScheme = colorScheme) {
             clockAlert?.let { alert ->
