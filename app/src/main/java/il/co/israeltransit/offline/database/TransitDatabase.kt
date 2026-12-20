@@ -285,7 +285,7 @@ class TransitDatabase(context: Context) {
 
                 val isGzip = count == 2 && signature[0] == 0x1f.toByte() && signature[1] == 0x8b.toByte()
                 val minRequiredBytes = if (expectedBytes > 0L) {
-                    if (isGzip) expectedBytes * 3L + 5L * 1024L * 1024L
+                    if (isGzip) expectedBytes * 4L + 5L * 1024L * 1024L
                     else expectedBytes + 5L * 1024L * 1024L
                 } else {
                     50L * 1024L * 1024L
