@@ -763,17 +763,6 @@ fun RoutePlannerScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            coroutineScope {
-                launch { repository.warmUpStopIndex() }
-                launch { addressRepository.warmUpIndex() }
-                launch { routeEngine.warmUpNetwork() }
-                launch { walkingRouter.warmUp() }
-            }
-        }
-    }
-
     val savedRefs = remember(savedStops) {
         savedStops.map {
             TransitRepository.SavedStopRef(
@@ -796,6 +785,26 @@ fun RoutePlannerScreen(
     }
     var selectedDestinationLabel by rememberSaveable {
         mutableStateOf(initialDestination?.let { formatStopFieldDisplay(it) }.orEmpty())
+    }
+
+    LaunchedEffect(Unit) {
+        val bothPrefilled = selectedOrigin != null && selectedDestination != null
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                launch { repository.warmUpStopIndex() }
+                launch { addressRepository.warmUpIndex() }
+                if (bothPrefilled) {
+                    launch { routeEngine.warmUpNetwork() }
+                    launch { walkingRouter.warmUp() }
+                }
+            }
+            if (!bothPrefilled) {
+                coroutineScope {
+                    launch { routeEngine.warmUpNetwork() }
+                    launch { walkingRouter.warmUp() }
+                }
+            }
+        }
     }
 
     var originQuery by rememberSaveable { mutableStateOf(selectedOriginLabel) }
@@ -1149,8 +1158,12 @@ fun RoutePlannerScreen(
             val homeCity = settings.homeCity
             val (stops, addrs) = withContext(Dispatchers.IO) {
                 coroutineScope {
-                    val stopsDeferred = async { repository.searchGroupedStops(value, 60, savedRefs, homeCity) }
-                    val addrsDeferred = async { addressRepository.search(value, 15, homeCity) }
+                    val stopsDeferred = async {
+                        repository.searchGroupedStops(value, 60, savedRefs, homeCity, isCancelled = { !isActive })
+                    }
+                    val addrsDeferred = async {
+                        addressRepository.search(value, 15, homeCity, isCancelled = { !isActive })
+                    }
                     stopsDeferred.await() to addrsDeferred.await()
                 }
             }
@@ -1177,8 +1190,12 @@ fun RoutePlannerScreen(
             val homeCity = settings.homeCity
             val (stops, addrs) = withContext(Dispatchers.IO) {
                 coroutineScope {
-                    val stopsDeferred = async { repository.searchGroupedStops(value, 60, savedRefs, homeCity) }
-                    val addrsDeferred = async { addressRepository.search(value, 15, homeCity) }
+                    val stopsDeferred = async {
+                        repository.searchGroupedStops(value, 60, savedRefs, homeCity, isCancelled = { !isActive })
+                    }
+                    val addrsDeferred = async {
+                        addressRepository.search(value, 15, homeCity, isCancelled = { !isActive })
+                    }
                     stopsDeferred.await() to addrsDeferred.await()
                 }
             }
@@ -1540,6 +1557,15 @@ fun RoutePlannerScreen(
                     }
                 }
 
+                if (searching && activeField == "origin" && selectedOrigin == null && originQuery.isNotBlank()) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .height(2.dp)
+                    )
+                }
+
                 if (activeField == "origin" && (originAddressResults.isNotEmpty() || originStopResults.isNotEmpty())) {
                     SearchResultsPanel(
                         addrs = originAddressResults,
@@ -1745,6 +1771,15 @@ fun RoutePlannerScreen(
                     ) {
                         Text("🗺️", fontSize = 16.sp)
                     }
+                }
+
+                if (searching && activeField == "destination" && selectedDestination == null && destinationQuery.isNotBlank()) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .height(2.dp)
+                    )
                 }
 
                 if (activeField == "destination" && (destinationAddressResults.isNotEmpty() || destinationStopResults.isNotEmpty())) {
