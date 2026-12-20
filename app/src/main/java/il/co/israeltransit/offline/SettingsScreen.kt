@@ -971,18 +971,19 @@ fun SettingsScreen(
                         bufferSliderValue = it
                         val rounded = it.roundToInt()
                         minTransferMinutes = rounded
-                        if (maxTransferWaitMinutes > 0 && maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
-                            maxTransferWaitMinutes = rounded.coerceAtLeast(10)
+                        val minWaitStep = ((rounded.coerceAtLeast(10) + 4) / 5) * 5
+                        if (maxTransferWaitMinutes > 0 && maxTransferWaitMinutes < minWaitStep) {
+                            maxTransferWaitMinutes = minWaitStep
                         }
                     },
                     onValueChangeFinished = {
                         val rounded = bufferSliderValue.roundToInt()
                         minTransferMinutes = rounded
                         settings.minTransferMinutes = rounded
-                        if (maxTransferWaitMinutes > 0 && maxTransferWaitMinutes < rounded.coerceAtLeast(10)) {
-                            val clampedMax = rounded.coerceAtLeast(10)
-                            maxTransferWaitMinutes = clampedMax
-                            settings.maxTransferWaitMinutes = clampedMax
+                        val minWaitStep = ((rounded.coerceAtLeast(10) + 4) / 5) * 5
+                        if (maxTransferWaitMinutes > 0 && maxTransferWaitMinutes < minWaitStep) {
+                            maxTransferWaitMinutes = minWaitStep
+                            settings.maxTransferWaitMinutes = minWaitStep
                         }
                         onSettingsChanged()
                     },
