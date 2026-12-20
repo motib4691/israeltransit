@@ -232,7 +232,7 @@ private class RouteVariantRepository(
     }
 }
 
-private fun getTripStopTimes(database: TransitDatabase, tripId: String): Map<String, String> {
+private fun getTripStopTimes(database: TransitDatabase, tripId: String): Map<Int, String> {
     val parts = tripId.split(":")
     if (parts.size != 2) return emptyMap()
     val patternId = parts[0].toIntOrNull() ?: return emptyMap()
@@ -240,7 +240,7 @@ private fun getTripStopTimes(database: TransitDatabase, tripId: String): Map<Str
     if (tripIndex < 0) return emptyMap()
 
     val db = database.openReadOnly() ?: return emptyMap()
-    val result = mutableMapOf<String, String>()
+    val result = mutableMapOf<Int, String>()
     try {
         var tripCount = 0
         var tripsBlob: ByteArray? = null
