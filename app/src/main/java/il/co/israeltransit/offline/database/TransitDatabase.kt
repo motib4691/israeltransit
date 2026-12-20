@@ -397,6 +397,18 @@ class TransitDatabase(context: Context) {
         }
     }
 
+    @Synchronized
+    fun getMaxServiceDateInt(): Int? {
+        val db = openReadOnly() ?: return null
+        return try {
+            TransitV6Codec.queryDateBounds(db)?.second
+        } catch (_: Exception) {
+            null
+        } finally {
+            db.close()
+        }
+    }
+
     @Synchronized fun isDatabaseAvailable(): Boolean = databaseFile.exists() && databaseFile.length() > MINIMUM_DATABASE_SIZE
     @Synchronized fun getDatabasePath(): String? = if (isDatabaseAvailable()) databaseFile.absolutePath else null
     @Synchronized fun getLastUpdateDate(): Long = if (isDatabaseAvailable()) databaseFile.lastModified() else 0L
