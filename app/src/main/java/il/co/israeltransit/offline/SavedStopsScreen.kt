@@ -115,6 +115,7 @@ fun SavedStopsScreen(
     val database = remember(context) { TransitDatabase(context) }
     val repository = remember(database) { TransitRepository(database) }
     val storage = remember(context) { SavedStopsStorage(context) }
+    val settings = remember(context) { TransitSettings(context) }
 
     var savedStops by remember { mutableStateOf(storage.load()) }
     var query by remember { mutableStateOf("") }
@@ -152,7 +153,7 @@ fun SavedStopsScreen(
             delay(250)
             searching = true
             searchResults = withContext(Dispatchers.IO) {
-                repository.searchStops(value, 50, savedRefs)
+                repository.searchStops(value, 50, savedRefs, preferredCity = settings.homeCity)
             }
             searching = false
         }
