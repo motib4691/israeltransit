@@ -668,14 +668,23 @@ fun StopSearchScreen(
                             onClick = {
                                 val prefs = context.getSharedPreferences("saved_transit_stops", Context.MODE_PRIVATE)
                                 val array = try { JSONArray(prefs.getString("stops", "[]")) } catch (_: Exception) { JSONArray() }
-                                val obj = org.json.JSONObject().apply {
-                                    put("stopId", stop.stopId)
-                                    put("stopName", stop.name)
-                                    put("customName", stop.name)
-                                    put("stopCode", stop.stopCode)
+                                var alreadySaved = false
+                                for (i in 0 until array.length()) {
+                                    if (array.optJSONObject(i)?.optString("stopId") == stop.stopId) {
+                                        alreadySaved = true
+                                        break
+                                    }
                                 }
-                                array.put(obj)
-                                prefs.edit().putString("stops", array.toString()).apply()
+                                if (!alreadySaved) {
+                                    val obj = org.json.JSONObject().apply {
+                                        put("stopId", stop.stopId)
+                                        put("stopName", stop.name)
+                                        put("customName", stop.name)
+                                        put("stopCode", stop.stopCode)
+                                    }
+                                    array.put(obj)
+                                    prefs.edit().putString("stops", array.toString()).apply()
+                                }
                                 android.widget.Toast.makeText(
                                     context,
                                     context.getString(R.string.stop_added_to_my_stops),
