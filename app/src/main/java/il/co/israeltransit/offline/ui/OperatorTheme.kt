@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitRepository
+import java.util.concurrent.ConcurrentHashMap
 
 data class OperatorFilterOption(
     val dbFilter: String,
@@ -51,6 +52,8 @@ object OperatorTheme {
 
     val COLOR_FROM_PREFIX = Color(0xFF2E7D32)
     val COLOR_TO_PREFIX = Color(0xFFC62828)
+
+    internal val drawableIdCache = ConcurrentHashMap<String, Int>()
 
     /**
      * רשימת כל מפעילי התחבורה הציבורית בישראל לבחירה מהירה בסינון
@@ -78,19 +81,28 @@ object OperatorTheme {
     fun getOperatorColor(agencyName: String): Color {
         val name = agencyName.trim()
         return when {
+            name.contains("אגד תעבורה") -> Color(0xFF2E7D32)
             name.contains("אגד") && !name.contains("תעבורה") -> Color(0xFF1B5E20)
+            name.contains("דן בדרום") || name.contains("דן באר שבע") -> Color(0xFF1976D2)
             name.contains("דן") && !name.contains("בדרום") && !name.contains("באר שבע") -> Color(0xFF0D47A1)
             name.contains("קווים") -> Color(0xFF0277BD)
             name.contains("מטרופולין") -> Color(0xFFE65100)
             name.contains("סופרבוס") -> Color(0xFF00838F)
             name.contains("אלקטרה") || name.contains("אפיקים") -> Color(0xFF6A1B9A)
             name.contains("תנופה") -> Color(0xFFF57F17)
+            name.contains("אקסטרה") || name.contains("extra", ignoreCase = true) -> Color(0xFFC2185B)
             name.contains("רכבת ישראל") -> Color(0xFF01579B)
             name.contains("כפיר") || name.contains("הקלה בירושלים") -> Color(0xFFB71C1C)
             name.contains("תבל") || name.contains("דנקל") -> Color(0xFF00695C)
             name.contains("בית שמש") -> Color(0xFF880E4F)
             name.contains("נתיב אקספרס") -> Color(0xFF37474F)
-            name.contains("דן בדרום") || name.contains("דן באר שבע") -> Color(0xFF1976D2)
+            name.contains("גלים") -> Color(0xFF0097A7)
+            name.contains("ש.א.מ") || name.contains("ש.א.מ.") -> Color(0xFF5D4037)
+            name.contains("נסיעות ותיירות") -> Color(0xFF455A64)
+            name.contains("ג'י-בי") || name.contains("גי בי") || name.contains("gb", ignoreCase = true) -> Color(0xFF512DA8)
+            name.contains("כרמלית") -> Color(0xFFD84315)
+            name.contains("רכבלית") || name.contains("כבל אקספרס") -> Color(0xFF303F9F)
+            name.contains("גולן") -> Color(0xFF33691E)
             else -> Color(0xFF1E5B94)
         }
     }
@@ -128,7 +140,7 @@ object OperatorTheme {
     fun getTransitIcon(routeType: String, agencyName: String): String {
         return when {
             routeType == "2" || agencyName.contains("רכבת ישראל") -> "🚆"
-            routeType == "0" || agencyName.contains("כפיר") || agencyName.contains("דנקל") -> "🚊"
+            routeType == "0" || agencyName.contains("כפיר") || agencyName.contains("דנקל") || agencyName.contains("תבל") || agencyName.contains("הקלה") -> "🚊"
             else -> "🚌"
         }
     }
@@ -142,7 +154,16 @@ object OperatorTheme {
     }
 
     fun normalizeHebrew(text: String): String {
-        return text.replace("[\"'״׳\\-–\\s]".toRegex(), "").trim().lowercase()
+        if (text.isEmpty()) return ""
+        val sb = StringBuilder(text.length)
+        for (i in 0 until text.length) {
+            val ch = text[i]
+            if (ch == '"' || ch == '\'' || ch == '״' || ch == '׳' || ch == '-' || ch == '–' || ch.isWhitespace()) {
+                continue
+            }
+            sb.append(ch.lowercaseChar())
+        }
+        return sb.toString()
     }
 
     /**
@@ -152,7 +173,12 @@ object OperatorTheme {
         return buildAnnotatedString {
             var i = 0
             while (i < text.length) {
-                val atBoundary = i == 0 || text[i - 1].isWhitespace()
+                val atBoundary = i == 0 ||
+                    text[i - 1].isWhitespace() ||
+                    text[i - 1] == '(' ||
+                    text[i - 1] == '[' ||
+                    text[i - 1] == '•' ||
+                    text[i - 1] == ','
                 if (atBoundary && i + 1 < text.length && text[i + 1] == '-') {
                     when (text[i]) {
                         'מ' -> {
@@ -278,7 +304,10 @@ fun TransitLineBadge(
     val drawableName = OperatorTheme.getOperatorDrawableName(agencyName)
     val logoResId = remember(drawableName) {
         if (drawableName != null) {
-            context.resources.getIdentifier(drawableName, "drawable", context.packageName)
+            OperatorTheme.drawableIdCache[drawableName]
+                ?: context.resources
+                    .getIdentifier(drawableName, "drawable", context.packageName)
+                    .also { OperatorTheme.drawableIdCache[drawableName] = it }
         } else {
             0
         }
