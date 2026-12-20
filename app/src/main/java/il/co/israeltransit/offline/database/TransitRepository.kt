@@ -238,7 +238,7 @@ class TransitRepository(
         private val ABBR_PT = Regex("""(?<=^|[\s/\-–.,])פ["״]ת(?=$|[\s/\-–.,])""")
         private val ABBR_BS = Regex("""(?<=^|[\s/\-–.,])ב["״]ש(?=$|[\s/\-–.,])""")
         private val ABBR_RLZ = Regex("""(?<=^|[\s/\-–.,])ראשל["״]צ(?=$|[\s/\-–.,])""")
-        private val ABBR_JLM = Regex("""(?<=^|[\s/\-–.,])י-?ם(?=$|[\s/\-–.,])""")
+        private val ABBR_JLM = Regex("""(?<=^|[\s/\-–.,])י(?:-ם|["״]ם)(?=$|[\s/\-–.,])""")
         private val ABBR_RKL = Regex("""(?<=^|[\s/\-–.,])רק["״]ל(?=$|[\s/\-–.,])""")
         private val ABBR_EZT = Regex("""(?<=^|[\s/\-–.,])אזה["״]ת(?=$|[\s/\-–.,])""")
 
@@ -366,6 +366,27 @@ class TransitRepository(
                 if (!found) return false
             }
             return true
+        }
+
+        private fun wordsStartWith(words: Array<String>, target: String): Boolean {
+            if (target.isEmpty()) return true
+            if (words.isEmpty()) return false
+            var tIdx = 0
+            val tLen = target.length
+            for (wIdx in words.indices) {
+                if (wIdx > 0) {
+                    if (target[tIdx] != ' ') return false
+                    tIdx++
+                    if (tIdx == tLen) return true
+                }
+                val w = words[wIdx]
+                for (cIdx in 0 until w.length) {
+                    if (target[tIdx] != w[cIdx]) return false
+                    tIdx++
+                    if (tIdx == tLen) return true
+                }
+            }
+            return false
         }
 
         fun citiesMatch(cityA: String, cityB: String): Boolean {
@@ -1832,20 +1853,41 @@ class TransitRepository(
         return normalizeSearchPunctuation(text)
     }
 
+    private fun findSmallestBucketForTokens(
+        tokens: List<String>,
+        prefixIndex: HashMap<String, IntArray>
+    ): IntArray? {
+        var bestBucket: IntArray? = null
+        var bestSize = Int.MAX_VALUE
+        for (i in tokens.indices) {
+            val tok = tokens[i]
+            if (tok.length < 2) continue
+            val bucket = prefixIndex[tok.substring(0, 2)] ?: return IntArray(0)
+            if (bucket.size < bestSize) {
+                bestSize = bucket.size
+                bestBucket = bucket
+            }
+        }
+        return bestBucket
+    }
+
     /**
-     * חיפוש תחנות מהיר על בסיס אינדקס קידומות בזיכרון, כולל תמיכה בסימטרית בכתיב מלא/חסר,
-     * התאמה גם לקיצורים וגם לצורה המורחבת, ותיקון חיפוש קודי תחנה מספריים.
+     * חיפוש תחנות מהיר על בסיס אינדקס קידומות בזיכרון, כולל חיתוך לפי הקבוצה הקטנה ביותר בכל מסלול,
+     * תמיכה בסימטרית בכתיב מלא/חסר, התאמה גם לקיצורים וגם לצורה המורחבת, ותיקון חיפוש קודי תחנה מספריים.
      */
     fun searchStops(
         searchText: String,
         limit: Int = 100,
         savedStops: List<SavedStopRef> = emptyList(),
-        preferredCity: String = ""
+        preferredCity: String = "",
+        isCancelled: () -> Boolean = { false }
     ): List<TransitStop> {
         val raw = searchText.trim()
-        if (raw.isEmpty()) return emptyList()
+        if (raw.isEmpty() || isCancelled()) return emptyList()
 
         val index = getOrLoadStopIndex() ?: return emptyList()
+        if (isCancelled()) return emptyList()
+
         val savedById = HashMap<String, String>(savedStops.size * 2)
         for (s in savedStops) {
             savedById[s.stopId] = s.customName
@@ -1889,10 +1931,24 @@ class TransitRepository(
         var hasDirectNonChildCodePrefix = false
 
         val matchedRawStops = ArrayList<IndexedStop>()
+        // 0 = exact/raw/exp token match, 1 = fuzzy token match, 2 = substring/saved fallback
+        val matchTierByStopId = HashMap<String, Int>(256)
+
+        fun recordMatch(stop: IndexedStop, tier: Int) {
+            val prev = matchTierByStopId[stop.stopId]
+            if (prev == null) {
+                matchTierByStopId[stop.stopId] = tier
+                matchedRawStops.add(stop)
+            } else if (tier < prev) {
+                matchTierByStopId[stop.stopId] = tier
+            }
+        }
 
         if (isDigitsOnly) {
             val maxCodeHits = maxOf(limit * 4, 200)
-            for (stop in index.stops) {
+            for (i in index.stops.indices) {
+                if ((i and 511) == 0 && isCancelled()) return emptyList()
+                val stop = index.stops[i]
                 val isSaved = stop.stopId in matchedSavedIds
                 val exactCode = stop.stopCode == raw
                 val prefixCode = !exactCode && stop.stopCode.startsWith(raw)
@@ -1908,77 +1964,118 @@ class TransitRepository(
                     else prefixChildCodeHits.add(stop)
                 }
 
-                matchedRawStops.add(stop)
+                val tier = if (nameWordHit) 0 else 2
+                recordMatch(stop, tier)
                 if (raw.length == 1 && matchedRawStops.size >= maxCodeHits) break
             }
         } else {
-            val lookupPrefixes = HashSet<String>()
-            fun collectTokenPrefixes(tokens: List<String>) {
-                for (tok in tokens) {
-                    if (tok.length >= 2) {
-                        lookupPrefixes.add(tok.substring(0, 2))
-                    }
-                }
-            }
-            collectTokenPrefixes(rawTokens)
-            collectTokenPrefixes(expTokens)
-            collectTokenPrefixes(rawFuzzyTokens)
-            collectTokenPrefixes(expFuzzyTokens)
+            val rawBucket = findSmallestBucketForTokens(rawTokens, index.prefixIndex)
+            val expBucket = if (expTokens != rawTokens) findSmallestBucketForTokens(expTokens, index.prefixIndex) else IntArray(0)
+            val rawFuzzyBucket = findSmallestBucketForTokens(rawFuzzyTokens, index.prefixIndex)
+            val expFuzzyBucket = if (expFuzzyTokens != rawFuzzyTokens) findSmallestBucketForTokens(expFuzzyTokens, index.prefixIndex) else IntArray(0)
 
-            if (lookupPrefixes.isEmpty()) {
+            val needsSingleCharScan = rawBucket == null ||
+                (expTokens != rawTokens && expBucket == null) ||
+                rawFuzzyBucket == null ||
+                (expFuzzyTokens != rawFuzzyTokens && expFuzzyBucket == null)
+
+            if (needsSingleCharScan) {
                 // חיפוש תו בודד: סינון מהיר ומבוקר למניעת הצפה
                 val singleToken = rawClean
                 val maxSingleHits = maxOf(limit * 5, 160)
-                for (stop in index.stops) {
+                for (i in index.stops.indices) {
+                    if ((i and 511) == 0 && isCancelled()) return emptyList()
+                    val stop = index.stops[i]
                     val isSaved = stop.stopId in matchedSavedIds
+                    val wordMatched = tokensMatchWordsArray(rawTokens, stop.rawWords)
                     val matched = isSaved ||
-                        tokensMatchWordsArray(rawTokens, stop.rawWords) ||
+                        wordMatched ||
                         (singleToken.isNotEmpty() && stop.rawNormName.startsWith(singleToken))
                     if (matched) {
-                        matchedRawStops.add(stop)
+                        recordMatch(stop, if (wordMatched) 0 else 2)
                         if (matchedRawStops.size >= maxSingleHits && !isSaved) break
                     }
                 }
             } else {
-                // בחירת הקבוצות הקטנות ביותר מהאינדקס (שומר על דיוק של 100% ב-O(1))
-                val candidateSet = HashSet<Int>(256)
-                for (prefix in lookupPrefixes) {
-                    val bucket = index.prefixIndex[prefix] ?: continue
-                    for (idx in bucket) {
-                        candidateSet.add(idx)
-                    }
-                }
+                val checkedRaw = HashSet<Int>(minOf(rawBucket.size, 256))
+                val allowContains = rawClean.length >= 3
 
-                for (idx in candidateSet) {
+                for (i in rawBucket.indices) {
+                    if ((i and 255) == 0 && isCancelled()) return emptyList()
+                    val idx = rawBucket[i]
+                    if (!checkedRaw.add(idx)) continue
                     val stop = index.stops[idx]
-                    val isSaved = stop.stopId in matchedSavedIds
-                    val matched = isSaved ||
-                        tokensMatchWordsArray(rawTokens, stop.rawWords) ||
-                        (expTokens != rawTokens && tokensMatchWordsArray(expTokens, stop.expWords)) ||
-                        tokensMatchWordsArray(rawFuzzyTokens, stop.rawFuzzyWords) ||
-                        (expFuzzyTokens != rawFuzzyTokens && tokensMatchWordsArray(expFuzzyTokens, stop.expFuzzyWords)) ||
-                        (rawClean.length >= 3 && (stop.rawNormName.contains(rawClean) || stop.expNormName.contains(expClean)))
-                    if (matched) {
-                        matchedRawStops.add(stop)
+                    val exactMatch = tokensMatchWordsArray(rawTokens, stop.rawWords)
+                    if (exactMatch) {
+                        recordMatch(stop, 0)
+                    } else if (tokensMatchWordsArray(rawFuzzyTokens, stop.rawFuzzyWords)) {
+                        recordMatch(stop, 1)
+                    } else if (allowContains && (stop.rawNormName.contains(rawClean) || (stop.expNormName !== stop.rawNormName && stop.expNormName.contains(expClean)))) {
+                        recordMatch(stop, 2)
                     }
                 }
 
-                // השלמת התאמות אמצע-מילה חריגות (כגון תת-מחרוזת באמצע מילה) רק אם נמצאו מעט תוצאות
-                if (rawClean.length >= 3 && matchedRawStops.size < limit) {
+                if (expBucket.isNotEmpty()) {
+                    for (i in expBucket.indices) {
+                        if ((i and 255) == 0 && isCancelled()) return emptyList()
+                        val idx = expBucket[i]
+                        if (idx in checkedRaw) continue
+                        val stop = index.stops[idx]
+                        if (tokensMatchWordsArray(expTokens, stop.expWords)) {
+                            recordMatch(stop, 0)
+                        } else if (allowContains && (stop.rawNormName.contains(rawClean) || (stop.expNormName !== stop.rawNormName && stop.expNormName.contains(expClean)))) {
+                            recordMatch(stop, 2)
+                        }
+                    }
+                }
+
+                if (rawFuzzyBucket.isNotEmpty()) {
+                    for (i in rawFuzzyBucket.indices) {
+                        if ((i and 255) == 0 && isCancelled()) return emptyList()
+                        val idx = rawFuzzyBucket[i]
+                        if (idx in checkedRaw) continue
+                        val stop = index.stops[idx]
+                        val prev = matchTierByStopId[stop.stopId]
+                        if (prev != null && prev <= 1) continue
+                        if (tokensMatchWordsArray(rawFuzzyTokens, stop.rawFuzzyWords)) {
+                            recordMatch(stop, 1)
+                        }
+                    }
+                }
+
+                if (expFuzzyBucket.isNotEmpty()) {
+                    for (i in expFuzzyBucket.indices) {
+                        if ((i and 255) == 0 && isCancelled()) return emptyList()
+                        val idx = expFuzzyBucket[i]
+                        val stop = index.stops[idx]
+                        val prev = matchTierByStopId[stop.stopId]
+                        if (prev != null && prev <= 1) continue
+                        if (tokensMatchWordsArray(expFuzzyTokens, stop.expFuzzyWords)) {
+                            recordMatch(stop, 1)
+                        }
+                    }
+                }
+
+                // השלמת התאמות אמצע-מילה חריגות רק כשנמצאו מעט תוצאות קידומת
+                val fallbackThreshold = minOf(limit, 15)
+                if (allowContains && matchedRawStops.size < fallbackThreshold) {
                     val maxFallback = limit * 2
                     for (idx in index.stops.indices) {
-                        if (idx in candidateSet) continue
+                        if ((idx and 511) == 0 && isCancelled()) return emptyList()
                         val stop = index.stops[idx]
+                        if (stop.stopId in matchTierByStopId) continue
                         if (stop.rawNormName.contains(rawClean) ||
                             (stop.expNormName !== stop.rawNormName && stop.expNormName.contains(expClean))
                         ) {
-                            matchedRawStops.add(stop)
+                            recordMatch(stop, 2)
                             if (matchedRawStops.size >= maxFallback) break
                         }
                     }
                 }
             }
         }
+
+        if (isCancelled()) return emptyList()
 
         val keepChildPlatformsOnCode = isDigitsOnly && (
             (exactChildCodeHits.isNotEmpty() && !hasDirectNonChildCodeExact) ||
@@ -1988,10 +2085,12 @@ class TransitRepository(
         data class ScoredStop(val stop: TransitStop, val score: Int)
 
         val candidatesById = LinkedHashMap<String, IndexedStop>()
+        val resolvedTierById = HashMap<String, Int>(matchedRawStops.size * 2)
 
         for (sId in matchedSavedIds) {
             val found = index.byId[sId] ?: continue
             candidatesById[found.stopId] = found
+            resolvedTierById[found.stopId] = matchTierByStopId[found.stopId] ?: 2
         }
 
         for (stop in matchedRawStops) {
@@ -2002,10 +2101,29 @@ class TransitRepository(
             } else {
                 stop
             }
+            val tier = matchTierByStopId[stop.stopId] ?: 2
+            val prevTier = resolvedTierById[resolved.stopId]
+            if (prevTier == null || tier < prevTier) {
+                resolvedTierById[resolved.stopId] = tier
+            }
             candidatesById.putIfAbsent(resolved.stopId, resolved)
         }
 
-        fun scoreIndexedStop(stop: IndexedStop, customName: String?): Int {
+        val hasPreferredCity = preferredCity.isNotBlank()
+        val normPreferredCity = if (hasPreferredCity) OperatorTheme.normalizeHebrew(preferredCity) else ""
+        val prefCityAlias = if (hasPreferredCity) CITY_ALIASES[normPreferredCity] else null
+
+        fun matchesPreferredCity(stop: IndexedStop): Boolean {
+            if (!hasPreferredCity || stop.normCity.isEmpty()) return false
+            val normA = stop.normCity
+            if (normA == normPreferredCity || normA.contains(normPreferredCity) || normPreferredCity.contains(normA)) return true
+            val aliasA = CITY_ALIASES[normA]
+            if (aliasA != null && (aliasA == normPreferredCity || aliasA.contains(normPreferredCity) || normPreferredCity.contains(aliasA))) return true
+            if (prefCityAlias != null && (prefCityAlias == normA || prefCityAlias.contains(normA) || normA.contains(prefCityAlias))) return true
+            return false
+        }
+
+        fun scoreIndexedStop(stop: IndexedStop, customName: String?, tier: Int): Int {
             var score = 0
             if (customName != null) score -= 5000
 
@@ -2023,17 +2141,15 @@ class TransitRepository(
             when {
                 stop.rawNormName == rawClean || stop.expNormName == expClean -> score -= 2400
                 stop.rawNormName.startsWith(rawClean) || stop.expNormName.startsWith(expClean) -> score -= 1600
-                tokensMatchWordsArray(rawTokens, stop.rawWords) || tokensMatchWordsArray(expTokens, stop.expWords) -> score -= 1000
-                stop.expFuzzyWords.joinToString(" ").startsWith(expFuzzy) ||
-                    stop.rawFuzzyWords.joinToString(" ").startsWith(rawFuzzy) -> score -= 700
-                tokensMatchWordsArray(expFuzzyTokens, stop.expFuzzyWords) ||
-                    tokensMatchWordsArray(rawFuzzyTokens, stop.rawFuzzyWords) -> score -= 500
+                tier == 0 -> score -= 1000
+                wordsStartWith(stop.expFuzzyWords, expFuzzy) || wordsStartWith(stop.rawFuzzyWords, rawFuzzy) -> score -= 700
+                tier == 1 -> score -= 500
                 else -> score -= 150
             }
 
             if (stop.parentStation.isBlank()) score -= 50
 
-            if (preferredCity.isNotBlank() && stop.city.isNotEmpty() && citiesMatch(stop.city, preferredCity)) {
+            if (matchesPreferredCity(stop)) {
                 score -= 700
             }
             return score
@@ -2041,9 +2157,10 @@ class TransitRepository(
 
         val scored = candidatesById.values.map { idxStop ->
             val custom = savedById[idxStop.stopId]
+            val tier = resolvedTierById[idxStop.stopId] ?: 2
             ScoredStop(
                 stop = idxStop.toTransitStop(custom),
-                score = scoreIndexedStop(idxStop, custom)
+                score = scoreIndexedStop(idxStop, custom, tier)
             )
         }
 
@@ -2222,10 +2339,12 @@ class TransitRepository(
         searchText: String,
         limit: Int = 50,
         savedStops: List<SavedStopRef> = emptyList(),
-        preferredCity: String = ""
+        preferredCity: String = "",
+        isCancelled: () -> Boolean = { false }
     ): List<DualStopGroup> {
         val poolLimit = maxOf(limit * 3, 120)
-        val stops = searchStops(searchText, poolLimit, savedStops, preferredCity)
+        val stops = searchStops(searchText, poolLimit, savedStops, preferredCity, isCancelled)
+        if (isCancelled()) return emptyList()
         val isCodeSearch = searchText.trim().all { it.isDigit() }
 
         if (isCodeSearch) {
@@ -2241,6 +2360,7 @@ class TransitRepository(
 
         val index = getOrLoadStopIndex()
         val groups = ArrayList<MutableList<TransitStop>>(stops.size)
+        val groupsByName = HashMap<String, MutableList<MutableList<TransitStop>>>(stops.size)
 
         fun canPairStops(a: TransitStop, b: TransitStop): Boolean {
             if (a.customName != null || b.customName != null) return false
@@ -2273,8 +2393,10 @@ class TransitRepository(
         }
 
         for (stop in stops) {
+            if (isCancelled()) return emptyList()
+            val normName = index?.byId?.get(stop.stopId)?.normSimpleName ?: OperatorTheme.normalizeHebrew(stop.name)
             val existingBucket = if (stop.customName == null) {
-                groups.firstOrNull { bucket ->
+                groupsByName[normName]?.firstOrNull { bucket ->
                     bucket.size < 2 && canPairStops(bucket[0], stop)
                 }
             } else null
@@ -2282,7 +2404,11 @@ class TransitRepository(
             if (existingBucket != null) {
                 existingBucket.add(stop)
             } else {
-                groups.add(mutableListOf(stop))
+                val newBucket = mutableListOf(stop)
+                groups.add(newBucket)
+                if (stop.customName == null) {
+                    groupsByName.getOrPut(normName) { ArrayList(2) }.add(newBucket)
+                }
             }
         }
 
@@ -2320,12 +2446,15 @@ class TransitRepository(
                         bestDist = d
                         bestCandidate = cand.toTransitStop()
                     }
-                } else if (bestCandidate == null) {
+                } else if (bestCandidate == null && stopCity.isNotEmpty() && cand.city.isNotEmpty()) {
                     bestCandidate = cand.toTransitStop()
                 }
             }
-            if (bestCandidate != null) return bestCandidate
+            return bestCandidate
         }
+
+        val sLat = stop.latitude ?: return null
+        val sLon = stop.longitude ?: return null
 
         val db = databaseProvider.openReadOnly() ?: return null
         return try {
@@ -2338,20 +2467,29 @@ class TransitRepository(
                     stop_lon
                 FROM stops
                 WHERE stop_name = ? AND stop_id != ?
-                LIMIT 1
+                  AND stop_lat IS NOT NULL AND stop_lon IS NOT NULL
             """.trimIndent()
 
             db.rawQuery(sql, arrayOf(stop.name, stop.stopId)).use { cursor ->
-                if (cursor.moveToFirst()) {
-                    TransitStop(
-                        stopId = cursor.getString(0) ?: "",
-                        stopCode = cursor.getString(1) ?: "",
-                        name = cursor.getString(2) ?: "",
-                        latitude = if (cursor.isNull(3)) null else cursor.getDouble(3),
-                        longitude = if (cursor.isNull(4)) null else cursor.getDouble(4),
-                        transportKind = stop.transportKind
-                    )
-                } else null
+                var bestStop: TransitStop? = null
+                var bestDist = Double.MAX_VALUE
+                while (cursor.moveToNext()) {
+                    val cLat = cursor.getDouble(3)
+                    val cLon = cursor.getDouble(4)
+                    val d = haversineMeters(sLat, sLon, cLat, cLon)
+                    if (d <= 500.0 && d < bestDist) {
+                        bestDist = d
+                        bestStop = TransitStop(
+                            stopId = cursor.getString(0) ?: "",
+                            stopCode = cursor.getString(1) ?: "",
+                            name = cursor.getString(2) ?: "",
+                            latitude = cLat,
+                            longitude = cLon,
+                            transportKind = stop.transportKind
+                        )
+                    }
+                }
+                bestStop
             }
         } finally {
             db.close()
