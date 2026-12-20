@@ -441,15 +441,18 @@ private fun enhanceInstructions(
     if (base.isEmpty()) return listOf(exitHint)
     return if (isExitingTransit) {
         val first = base.first()
-        val firstWithoutRedundantPrefix = if (
-            first.text.startsWith("צא לדרך") ||
+        val isRedundantFirst = first.text.startsWith("צא לדרך") ||
             first.text.startsWith("Head ", ignoreCase = true)
-        ) {
-            base.drop(1)
+        if (isRedundantFirst) {
+            val exitHintWithDistance = if (exitHint.distanceMeters < 5.0 && first.distanceMeters >= 5.0) {
+                exitHint.copy(distanceMeters = first.distanceMeters)
+            } else {
+                exitHint
+            }
+            listOf(exitHintWithDistance) + base.drop(1)
         } else {
-            base
+            listOf(exitHint) + base
         }
-        listOf(exitHint) + firstWithoutRedundantPrefix
     } else {
         base
     }
