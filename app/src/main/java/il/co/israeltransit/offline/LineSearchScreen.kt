@@ -299,7 +299,7 @@ private fun getTripStopTimes(database: TransitDatabase, tripId: String): Map<Int
             val sec = startSec + profile.depOffsets[i]
             val h = (sec / 3600) % 24
             val m = (sec % 3600) / 60
-            result[sId] = String.format(Locale.US, "%02d:%02d", h, m)
+            result[i] = String.format(Locale.US, "%02d:%02d", h, m)
         }
     } finally {
         db.close()
@@ -399,7 +399,7 @@ fun LineSearchScreen(
     var nextDepartureInfo by remember { mutableStateOf<TransitScheduleRepository.LineNextDepartureInfo?>(null) }
     var selectedTripIdForTimeline by remember { mutableStateOf<String?>(null) }
     var selectedTripRouteId by remember { mutableStateOf<String?>(null) }
-    var tripStopTimesMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var tripStopTimesMap by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var displayedLineForCard by remember { mutableStateOf<TransitRepository.TransitLine?>(null) }
 
     var isMapFullScreen by remember { mutableStateOf(false) }
@@ -525,7 +525,7 @@ fun LineSearchScreen(
 
     LaunchedEffect(activeQueryRouteIds) {
         if (activeQueryRouteIds.isNotEmpty() && !autoCheckedEndOfDay) {
-            val now = LocalDateTime.now()
+            val now = TransitScheduleRepository.nowIsrael()
             val serviceToday = scheduleRepo.currentServiceDate(now)
             val todayDeps = withContext(Dispatchers.IO) {
                 scheduleRepo.getDeparturesForDayOfWeek(activeQueryRouteIds, serviceToday.dayOfWeek, now = now)
@@ -554,7 +554,7 @@ fun LineSearchScreen(
 
     LaunchedEffect(activeQueryRouteIds, isTodayMode, selectedDayOfWeek) {
         if (activeQueryRouteIds.isNotEmpty()) {
-            val now = LocalDateTime.now()
+            val now = TransitScheduleRepository.nowIsrael()
             val targetDay = if (isTodayMode) scheduleRepo.currentServiceDate(now).dayOfWeek else selectedDayOfWeek
             val deps = withContext(Dispatchers.IO) {
                 scheduleRepo.getDeparturesForDayOfWeek(activeQueryRouteIds, targetDay, now = now)
@@ -1415,7 +1415,7 @@ fun LineSearchScreen(
 
                     val info = nextDepartureInfo
                     if (info != null) {
-                        val nowLocal = LocalDateTime.now()
+                        val nowLocal = TransitScheduleRepository.nowIsrael()
                         when {
                             !info.activeToday -> {
                                 Text(
@@ -1486,7 +1486,7 @@ fun LineSearchScreen(
 
                     currentStops.forEachIndexed { idx, st ->
                         val isSelected = selectedStopSequenceIndex == idx
-                        val stopTime = tripStopTimesMap[st.stopId] ?: ""
+                        val stopTime = tripStopTimesMap[idx] ?: ""
 
                         val showDropOffDivider = idx == finalDropOffGroupStart &&
                             idx < currentStops.lastIndex &&
@@ -1646,7 +1646,7 @@ fun LineSearchScreen(
                             fontSize = 13.sp
                         )
                     } else {
-                        val nowLocal = LocalDateTime.now()
+                        val nowLocal = TransitScheduleRepository.nowIsrael()
                         val nowServiceDate = scheduleRepo.currentServiceDate(nowLocal)
                         val nowServiceSeconds = if (nowLocal.hour < 4) {
                             nowLocal.toLocalTime().toSecondOfDay() + 86400
