@@ -40,6 +40,8 @@ import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.maps.OfflineMapScreen
 import il.co.israeltransit.offline.routing.FareCalculator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -355,6 +357,19 @@ fun TransitApp(
         navigateBack()
     }
 
+    // בדיקת פקיעת תוקף מאגר הנתונים לפי תאריך השירות האחרון בקובץ
+    var expiredAlert by remember { mutableStateOf<DataExpiredAlert?>(null) }
+    var expiredAlertChecked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!expiredAlertChecked) {
+            expiredAlertChecked = true
+            val maxDateInt = withContext(Dispatchers.IO) {
+                database.getMaxServiceDateInt()
+            }
+            expiredAlert = settings.checkDatabaseExpiredAlert(maxDateInt)
+        }
+    }
+
     // בדיקת התראת החלפת שעון קיץ / חורף
     var clockAlert by remember {
         mutableStateOf(settings.checkClockChangeAlert(database.getLastUpdateDate()))
@@ -381,7 +396,54 @@ fun TransitApp(
         LocalConfiguration provides localizedContext.resources.configuration
     ) {
         MaterialTheme(colorScheme = colorScheme) {
-            clockAlert?.let { alert ->
+            val activeExpiredAlert = expiredAlert
+            if (activeExpiredAlert != null && currentScreen != AppScreen.UpdateData) {
+                AlertDialog(
+                    onDismissRequest = { expiredAlert = null },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.db_expired_title),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.db_expired_message, activeExpiredAlert.formattedEndDate),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                expiredAlert = null
+                                navigateTo(AppScreen.UpdateData)
+                            },
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Text(stringResource(R.string.ui_089fec))
+                        }
+                    },
+                    dismissButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = {
+                                    settings.dismissDatabaseExpiredAlert(activeExpiredAlert.endDateInt)
+                                    expiredAlert = null
+                                }
+                            ) {
+                                Text(stringResource(R.string.ui_d54503))
+                            }
+                            TextButton(
+                                onClick = { expiredAlert = null }
+                            ) {
+                                Text(stringResource(R.string.ui_602b2e))
+                            }
+                        }
+                    }
+                )
+            } else if (clockAlert != null && currentScreen != AppScreen.UpdateData) {
+                val alert = clockAlert!!
                 AlertDialog(
                     onDismissRequest = { clockAlert = null },
                     title = {
