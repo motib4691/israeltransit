@@ -1974,12 +1974,7 @@ class TransitRepository(
             val rawFuzzyBucket = findSmallestBucketForTokens(rawFuzzyTokens, index.prefixIndex)
             val expFuzzyBucket = if (expFuzzyTokens != rawFuzzyTokens) findSmallestBucketForTokens(expFuzzyTokens, index.prefixIndex) else IntArray(0)
 
-            val needsSingleCharScan = rawBucket == null ||
-                (expTokens != rawTokens && expBucket == null) ||
-                rawFuzzyBucket == null ||
-                (expFuzzyTokens != rawFuzzyTokens && expFuzzyBucket == null)
-
-            if (needsSingleCharScan) {
+            if (rawBucket == null || expBucket == null || rawFuzzyBucket == null || expFuzzyBucket == null) {
                 // חיפוש תו בודד: סינון מהיר ומבוקר למניעת הצפה
                 val singleToken = rawClean
                 val maxSingleHits = maxOf(limit * 5, 160)
