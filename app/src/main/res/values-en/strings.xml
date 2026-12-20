@@ -42,6 +42,8 @@
     <string name="clock_change_winter_title">Reminder: Standard (Winter) Time in Israel</string>
     <string name="clock_change_summer_message">Israel has switched to Daylight Saving Time. The transit database on your device was updated before the clock change, so schedules may be inaccurate. We recommend importing an updated data file in the \'Update Data\' screen.</string>
     <string name="clock_change_winter_message">Israel has switched to Standard (Winter) Time. The transit database on your device was updated before the clock change, so schedules may be inaccurate. We recommend importing an updated data file in the \'Update Data\' screen.</string>
+    <string name="db_expired_title">Reminder: Transit data has expired</string>
+    <string name="db_expired_message">The transit database on this device expired on %1$s. The app will continue to work normally, but routes and schedules may be outdated or inaccurate. It is recommended to update to the latest data file in the \'Update Data\' screen.</string>
 
     <!-- Date & Time Picker -->
     <string name="ui_62c60a">Now</string>
