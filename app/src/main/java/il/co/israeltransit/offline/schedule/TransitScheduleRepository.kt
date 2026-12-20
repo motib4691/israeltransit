@@ -740,7 +740,7 @@ class TransitScheduleRepository(
         return results
             .distinctBy { it.tripId }
             .sortedWith(compareBy<Departure> { it.departureSeconds }.thenBy { it.tripId })
-            .distinctBy { it.departureSeconds }
+            .distinctBy { it.routeId to it.departureSeconds }
     }
 
     private fun isDatabaseValidOnDate(db: SQLiteDatabase, date: LocalDate): Boolean {
