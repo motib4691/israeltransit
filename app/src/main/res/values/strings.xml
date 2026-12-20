@@ -36,7 +36,7 @@
     <string name="ui_089fec">עדכון נתונים</string>
     <string name="ui_831c6b">ייבוא ועדכון מאגר התחבורה וקובץ המפה</string>
     <string name="ui_089b78">הגדרות</string>
-    <string name="ui_df1144">התאמת החלפות, מרווחים, רטט בירידה ומראה</string>
+    <string name="ui_df1144">התאמת החלפות, מרווחים, העדפות, עיר מגורים ומראה</string>
     <string name="ui_d54503">אל תראה שוב</string>
     <string name="clock_change_summer_title">תזכורת: מעבר לשעון קיץ בישראל</string>
     <string name="clock_change_winter_title">תזכורת: מעבר לשעון חורף בישראל</string>
@@ -457,7 +457,7 @@
     <string name="update_online_map_title">חבילת מפה, כתובות והליכה</string>
     <string name="update_online_map_subtitle">קובץ גדול — מומלץ בחיבור Wi-Fi</string>
     <string name="update_start_import_btn">התחל ייבוא</string>
-    <string name="update_info_and_links_btn">ℹ️ מידע וקישורים</string>
+    <string name="update_info_and_links_btn">ℹ️ מידע, הוראות וקישורים</string>
     <string name="update_stat_stops">תחנות</string>
     <string name="update_stat_routes">קווים</string>
     <string name="update_stat_trips">נסיעות</string>
