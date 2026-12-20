@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitRepository
+import il.co.israeltransit.offline.ui.OperatorTheme
 import kotlin.math.cos
 
 class AddressSearchRepository(context: Context) {
@@ -47,6 +48,7 @@ class AddressSearchRepository(context: Context) {
     private class IndexedStreet(
         val streetId: Long,
         val city: String,
+        val cityNormCompact: String,
         val streetName: String,
         val lat: Double,
         val lon: Double,
@@ -56,12 +58,18 @@ class AddressSearchRepository(context: Context) {
         val expWords: Array<String>,
         val rawFuzzyWords: Array<String>,
         val expFuzzyWords: Array<String>,
-        val cityRawNorm: String,
-        val cityExpNorm: String,
         val cityRawWords: Array<String>,
         val cityExpWords: Array<String>,
         val cityRawFuzzyWords: Array<String>,
         val cityExpFuzzyWords: Array<String>
+    )
+
+    private class CachedCityNorm(
+        val compactNorm: String,
+        val rawWords: Array<String>,
+        val expWords: Array<String>,
+        val rawFuzzyWords: Array<String>,
+        val expFuzzyWords: Array<String>
     )
 
     private class AddressSearchIndex(
@@ -85,9 +93,30 @@ class AddressSearchRepository(context: Context) {
         val expFuzzyTokens: List<String>
     )
 
+    private class RankedAddressResult(
+        val result: AddressResult,
+        val rank: Int,
+        val prefCityRank: Int,
+        val kindPriority: Int
+    )
+
     companion object {
         private val HEBREW_PREFIXES = charArrayOf('ה', 'ב', 'ל', 'מ', 'כ', 'ש', 'ו')
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private val indexLock = Any()
+
+        private val CITY_ALIASES = mapOf(
+            "תלאביב" to "תלאביביפו",
+            "תלאביביפו" to "תלאביב",
+            "נוףהגליל" to "נצרתעילית",
+            "נצרתעילית" to "נוףהגליל",
+            "יהוד" to "יהודמונוסון",
+            "יהודמונוסון" to "יהוד",
+            "בנימינה" to "בנימינהגבעתעדה",
+            "בנימינהגבעתעדה" to "בנימינה",
+            "קדימה" to "קדימהצורן",
+            "קדימהצורן" to "קדימה"
+        )
 
         @Volatile
         private var cachedIndex: AddressSearchIndex? = null
@@ -352,7 +381,7 @@ class AddressSearchRepository(context: Context) {
 
         val streetsList = ArrayList<IndexedStreet>(50_000)
         val streetBuckets = HashMap<String, MutableList<Int>>(16_384)
-        val cityNormCache = HashMap<String, Array<Any>>(512)
+        val cityNormCache = HashMap<String, CachedCityNorm>(512)
 
         db.rawQuery(
             """
@@ -397,27 +426,21 @@ class AddressSearchRepository(context: Context) {
                     val cExpWords = if (cExpNorm === cRawNorm) cRawWords else splitWordsToArray(cExpNorm)
                     val cRawFuzzyWords = fuzzyWordsArray(cRawWords)
                     val cExpFuzzyWords = if (cExpWords === cRawWords) cRawFuzzyWords else fuzzyWordsArray(cExpWords)
-                    arrayOf(cRawNorm, cExpNorm, cRawWords, cExpWords, cRawFuzzyWords, cExpFuzzyWords)
+                    CachedCityNorm(
+                        compactNorm = if (city.isNotEmpty()) OperatorTheme.normalizeHebrew(city) else "",
+                        rawWords = cRawWords,
+                        expWords = cExpWords,
+                        rawFuzzyWords = cRawFuzzyWords,
+                        expFuzzyWords = cExpFuzzyWords
+                    )
                 }
-
-                @Suppress("UNCHECKED_CAST")
-                val cRawNorm = cachedCity[0] as String
-                @Suppress("UNCHECKED_CAST")
-                val cExpNorm = cachedCity[1] as String
-                @Suppress("UNCHECKED_CAST")
-                val cRawWords = cachedCity[2] as Array<String>
-                @Suppress("UNCHECKED_CAST")
-                val cExpWords = cachedCity[3] as Array<String>
-                @Suppress("UNCHECKED_CAST")
-                val cRawFuzzyWords = cachedCity[4] as Array<String>
-                @Suppress("UNCHECKED_CAST")
-                val cExpFuzzyWords = cachedCity[5] as Array<String>
 
                 val sIdx = streetsList.size
                 streetsList.add(
                     IndexedStreet(
                         streetId = streetId,
                         city = city,
+                        cityNormCompact = cachedCity.compactNorm,
                         streetName = streetName,
                         lat = lat,
                         lon = lon,
@@ -427,12 +450,10 @@ class AddressSearchRepository(context: Context) {
                         expWords = expWords,
                         rawFuzzyWords = rawFuzzyWords,
                         expFuzzyWords = expFuzzyWords,
-                        cityRawNorm = cRawNorm,
-                        cityExpNorm = cExpNorm,
-                        cityRawWords = cRawWords,
-                        cityExpWords = cExpWords,
-                        cityRawFuzzyWords = cRawFuzzyWords,
-                        cityExpFuzzyWords = cExpFuzzyWords
+                        cityRawWords = cachedCity.rawWords,
+                        cityExpWords = cachedCity.expWords,
+                        cityRawFuzzyWords = cachedCity.rawFuzzyWords,
+                        cityExpFuzzyWords = cachedCity.expFuzzyWords
                     )
                 )
 
@@ -582,6 +603,46 @@ class AddressSearchRepository(context: Context) {
         return true
     }
 
+    private fun wordsEqual(words: Array<String>, target: String): Boolean {
+        if (target.isEmpty()) return words.isEmpty()
+        if (words.isEmpty()) return false
+        var tIdx = 0
+        val tLen = target.length
+        for (wIdx in words.indices) {
+            if (wIdx > 0) {
+                if (tIdx >= tLen || target[tIdx] != ' ') return false
+                tIdx++
+            }
+            val w = words[wIdx]
+            for (cIdx in 0 until w.length) {
+                if (tIdx >= tLen || target[tIdx] != w[cIdx]) return false
+                tIdx++
+            }
+        }
+        return tIdx == tLen
+    }
+
+    private fun wordsStartWith(words: Array<String>, target: String): Boolean {
+        if (target.isEmpty()) return true
+        if (words.isEmpty()) return false
+        var tIdx = 0
+        val tLen = target.length
+        for (wIdx in words.indices) {
+            if (wIdx > 0) {
+                if (tIdx >= tLen || target[tIdx] != ' ') return false
+                tIdx++
+                if (tIdx == tLen) return true
+            }
+            val w = words[wIdx]
+            for (cIdx in 0 until w.length) {
+                if (tIdx >= tLen || target[tIdx] != w[cIdx]) return false
+                tIdx++
+                if (tIdx == tLen) return true
+            }
+        }
+        return false
+    }
+
     private fun matchesPreparedWords(
         q: QueryPrepared,
         rawWords: Array<String>,
@@ -594,6 +655,53 @@ class AddressSearchRepository(context: Context) {
             (q.expTokens != q.rawTokens && tokensMatchWordsArray(q.expTokens, expWords)) ||
             tokensMatchWordsArray(q.rawFuzzyTokens, rawFuzzyWords) ||
             (q.expFuzzyTokens != q.rawFuzzyTokens && tokensMatchWordsArray(q.expFuzzyTokens, expFuzzyWords))
+    }
+
+    private fun computeRankFromIndexed(
+        rawNorm: String,
+        expNorm: String,
+        rawFuzzyWords: Array<String>,
+        expFuzzyWords: Array<String>,
+        rankPrep: QueryPrepared
+    ): Int {
+        return when {
+            rawNorm == rankPrep.rawClean || expNorm == rankPrep.expClean -> 0
+            wordsEqual(rawFuzzyWords, rankPrep.rawFuzzy) || wordsEqual(expFuzzyWords, rankPrep.expFuzzy) -> 1
+            rawNorm.startsWith(rankPrep.rawClean) || expNorm.startsWith(rankPrep.expClean) -> 2
+            wordsStartWith(rawFuzzyWords, rankPrep.rawFuzzy) || wordsStartWith(expFuzzyWords, rankPrep.expFuzzy) -> 3
+            else -> 4
+        }
+    }
+
+    private fun computeRankFromTitle(
+        candidateTitle: String,
+        rankPrep: QueryPrepared
+    ): Int {
+        val candRaw = TransitRepository.normalizePunctuationRaw(candidateTitle)
+        val candExp = TransitRepository.normalizeSearchPunctuation(candidateTitle)
+        val candRawFuzzy = TransitRepository.normalizeHebrewForSearchRaw(candidateTitle)
+        val candExpFuzzy = TransitRepository.normalizeHebrewForSearch(candidateTitle)
+
+        return when {
+            candRaw == rankPrep.rawClean || candExp == rankPrep.expClean -> 0
+            candRawFuzzy == rankPrep.rawFuzzy || candExpFuzzy == rankPrep.expFuzzy -> 1
+            candRaw.startsWith(rankPrep.rawClean) || candExp.startsWith(rankPrep.expClean) -> 2
+            candRawFuzzy.startsWith(rankPrep.rawFuzzy) || candExpFuzzy.startsWith(rankPrep.expFuzzy) -> 3
+            else -> 4
+        }
+    }
+
+    private fun compactCityMatches(
+        normCity: String,
+        normPreferred: String,
+        prefAlias: String?
+    ): Boolean {
+        if (normPreferred.isEmpty() || normCity.isEmpty()) return false
+        if (normCity == normPreferred || normCity.contains(normPreferred) || normPreferred.contains(normCity)) return true
+        val aliasA = CITY_ALIASES[normCity]
+        if (aliasA != null && (aliasA == normPreferred || aliasA.contains(normPreferred) || normPreferred.contains(aliasA))) return true
+        if (prefAlias != null && (prefAlias == normCity || prefAlias.contains(normCity) || normCity.contains(prefAlias))) return true
+        return false
     }
 
     /**
@@ -657,40 +765,26 @@ class AddressSearchRepository(context: Context) {
         return bestBucketUnion
     }
 
-    private fun matchRank(candidateTitle: String, rawQuery: String): Int {
-        val rawClean = TransitRepository.normalizePunctuationRaw(rawQuery)
-        val expClean = TransitRepository.normalizeSearchPunctuation(rawQuery)
-        val rawFuzzy = TransitRepository.normalizeHebrewForSearchRaw(rawQuery)
-        val expFuzzy = TransitRepository.normalizeHebrewForSearch(rawQuery)
-
-        val candRaw = TransitRepository.normalizePunctuationRaw(candidateTitle)
-        val candExp = TransitRepository.normalizeSearchPunctuation(candidateTitle)
-        val candRawFuzzy = TransitRepository.normalizeHebrewForSearchRaw(candidateTitle)
-        val candExpFuzzy = TransitRepository.normalizeHebrewForSearch(candidateTitle)
-
-        return when {
-            candRaw == rawClean || candExp == expClean -> 0
-            candRawFuzzy == rawFuzzy || candExpFuzzy == expFuzzy -> 1
-            candRaw.startsWith(rawClean) || candExp.startsWith(expClean) -> 2
-            candRawFuzzy.startsWith(rawFuzzy) || candExpFuzzy.startsWith(expFuzzy) -> 3
-            else -> 4
-        }
-    }
-
     private fun queryMatchedStreetsInMemory(
         index: AddressSearchIndex,
         streetQuery: QueryPrepared,
         cityQuery: QueryPrepared?,
-        limit: Int
+        rankPrep: QueryPrepared,
+        normPreferredCity: String,
+        prefCityAlias: String?,
+        lowRankLimit: Int,
+        isCancelled: () -> Boolean
     ): List<IndexedStreet> {
         val candidates = gatherSmallestBucketCandidates(streetQuery, index.streetPrefixIndex)
-        val results = ArrayList<IndexedStreet>(minOf(limit, 64))
+        val results = ArrayList<IndexedStreet>(minOf(lowRankLimit, 64))
 
         if (candidates == null) {
             // תו בודד: סריקה מוגבלת ומהירה של התחלת שם הרחוב
             val tok = streetQuery.rawClean
-            val maxSingleHits = minOf(limit, 60)
-            for (street in index.streets) {
+            val maxSingleHits = minOf(lowRankLimit, 60)
+            for (i in index.streets.indices) {
+                if ((i and 511) == 0 && isCancelled()) return emptyList()
+                val street = index.streets[i]
                 if (tok.isNotEmpty() && !street.rawNorm.startsWith(tok) && !tokensMatchWordsArray(streetQuery.rawTokens, street.rawWords)) {
                     continue
                 }
@@ -711,7 +805,9 @@ class AddressSearchRepository(context: Context) {
         }
 
         val seenIndices = HashSet<Int>(minOf(candidates.size, 256))
+        var lowRankCount = 0
         for (i in candidates.indices) {
+            if ((i and 255) == 0 && isCancelled()) return emptyList()
             val idx = candidates[i]
             if (!seenIndices.add(idx)) continue
             val street = index.streets[idx]
@@ -735,8 +831,21 @@ class AddressSearchRepository(context: Context) {
             ) {
                 continue
             }
-            results.add(street)
-            if (results.size >= limit) break
+
+            val rank = computeRankFromIndexed(
+                street.rawNorm,
+                street.expNorm,
+                street.rawFuzzyWords,
+                street.expFuzzyWords,
+                rankPrep
+            )
+            val isPref = compactCityMatches(street.cityNormCompact, normPreferredCity, prefCityAlias)
+            if (rank <= 2 || isPref) {
+                results.add(street)
+            } else if (lowRankCount < lowRankLimit) {
+                results.add(street)
+                lowRankCount++
+            }
         }
         return results
     }
@@ -745,14 +854,20 @@ class AddressSearchRepository(context: Context) {
         rawQuery: String,
         limit: Int = 15,
         preferredCity: String = "",
-        includeTransitStations: Boolean = false
+        includeTransitStations: Boolean = false,
+        isCancelled: () -> Boolean = { false }
     ): List<AddressResult> {
         val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.isEmpty() || isCancelled()) return emptyList()
 
         val index = getOrLoadIndex() ?: return emptyList()
-        val results = mutableListOf<AddressResult>()
+        if (isCancelled()) return emptyList()
+
+        val rankedCandidates = mutableListOf<RankedAddressResult>()
         val safeLimit = limit.coerceIn(1, 15)
+
+        val normPreferredCity = if (preferredCity.isNotBlank()) OperatorTheme.normalizeHebrew(preferredCity) else ""
+        val prefCityAlias = if (normPreferredCity.isNotEmpty()) CITY_ALIASES[normPreferredCity] else null
 
         try {
             val commaParts = trimmed.split(",")
@@ -762,7 +877,7 @@ class AddressSearchRepository(context: Context) {
             val firstPart = commaParts.firstOrNull().orEmpty()
             val secondPart = commaParts.getOrNull(1).orEmpty()
 
-            val tokens = firstPart.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val tokens = firstPart.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
             val houseNumberToken = if (tokens.size >= 2) {
                 tokens.lastOrNull { token ->
                     token.any { it.isDigit() } && token.length <= 6
@@ -775,25 +890,49 @@ class AddressSearchRepository(context: Context) {
                 firstPart
             }
 
+            val rankBaseQuery = firstPart.ifBlank { trimmed }
+            val rankPrep = prepareQuery(rankBaseQuery)
             val cityQueryPrep = if (secondPart.isNotEmpty()) prepareQuery(secondPart) else null
+            val streetPrep = if (rawStreetWords.ifBlank { trimmed } == rankBaseQuery) {
+                rankPrep
+            } else {
+                prepareQuery(rawStreetWords.ifBlank { trimmed })
+            }
 
             // 1. חיפוש כתובת מדויקת עם מספר בית: איתור street_id בזיכרון (< 1ms) ושליפה ממוקדת מ-SQLite
             if (houseNumberToken != null && rawStreetWords.isNotBlank()) {
-                val streetPrep = prepareQuery(rawStreetWords)
                 val matchedStreets = queryMatchedStreetsInMemory(
                     index = index,
                     streetQuery = streetPrep,
                     cityQuery = cityQueryPrep,
-                    limit = 80
+                    rankPrep = streetPrep,
+                    normPreferredCity = normPreferredCity,
+                    prefCityAlias = prefCityAlias,
+                    lowRankLimit = 80,
+                    isCancelled = isCancelled
                 )
 
+                if (isCancelled()) return emptyList()
+
                 if (matchedStreets.isNotEmpty()) {
+                    val prioritizedStreets = matchedStreets.sortedWith(
+                        compareBy<IndexedStreet>(
+                            { s ->
+                                computeRankFromIndexed(
+                                    s.rawNorm, s.expNorm, s.rawFuzzyWords, s.expFuzzyWords, streetPrep
+                                )
+                            },
+                            { s ->
+                                if (compactCityMatches(s.cityNormCompact, normPreferredCity, prefCityAlias)) 0 else 1
+                            }
+                        )
+                    ).take(60)
+
                     val db = openReadOnly()
                     if (db != null) {
                         try {
-                            val chunk = matchedStreets.take(60)
-                            val placeholders = chunk.joinToString(",") { "?" }
-                            val addrArgs = (chunk.map { it.streetId.toString() } + listOf(houseNumberToken, "40")).toTypedArray()
+                            val placeholders = prioritizedStreets.joinToString(",") { "?" }
+                            val addrArgs = (prioritizedStreets.map { it.streetId.toString() } + listOf(houseNumberToken, "40")).toTypedArray()
                             db.rawQuery(
                                 """
                                 SELECT s.city, s.street_name, a.house_number, a.lat, a.lon
@@ -805,20 +944,30 @@ class AddressSearchRepository(context: Context) {
                                 addrArgs
                             ).use { cursor ->
                                 while (cursor.moveToNext()) {
+                                    if (isCancelled()) return emptyList()
                                     val city = cursor.getString(0) ?: ""
                                     val street = cursor.getString(1) ?: ""
                                     val house = cursor.getString(2) ?: ""
                                     val lat = cursor.getDouble(3)
                                     val lon = cursor.getDouble(4)
+                                    val title = "$street $house"
+                                    val normCity = if (city.isNotEmpty() && normPreferredCity.isNotEmpty()) {
+                                        OperatorTheme.normalizeHebrew(city)
+                                    } else ""
 
-                                    results.add(
-                                        AddressResult(
-                                            title = "$street $house",
-                                            subtitle = city.ifBlank { appContext.getString(R.string.address_kind_address) },
-                                            latitude = lat,
-                                            longitude = lon,
-                                            kind = ResultKind.ADDRESS,
-                                            cityName = city
+                                    rankedCandidates.add(
+                                        RankedAddressResult(
+                                            result = AddressResult(
+                                                title = title,
+                                                subtitle = city.ifBlank { appContext.getString(R.string.address_kind_address) },
+                                                latitude = lat,
+                                                longitude = lon,
+                                                kind = ResultKind.ADDRESS,
+                                                cityName = city
+                                            ),
+                                            rank = computeRankFromTitle(title, rankPrep),
+                                            prefCityRank = if (compactCityMatches(normCity, normPreferredCity, prefCityAlias)) 0 else 1,
+                                            kindPriority = 0
                                         )
                                     )
                                 }
@@ -830,15 +979,19 @@ class AddressSearchRepository(context: Context) {
                 }
             }
 
+            if (isCancelled()) return emptyList()
+
             // 2. חיפוש ערים, יישובים, שכונות ומוסדות/אתרים מרכזיים מתוך האינדקס בזיכרון
             if (houseNumberToken == null && secondPart.isEmpty()) {
-                val placePrep = prepareQuery(trimmed)
+                val placePrep = if (trimmed == rankBaseQuery) rankPrep else prepareQuery(trimmed)
                 val placeCandidates = gatherSmallestBucketCandidates(placePrep, index.placePrefixIndex)
                 val matchedPlaces = ArrayList<IndexedPlace>(40)
 
                 if (placeCandidates == null) {
                     val tok = placePrep.rawClean
-                    for (place in index.places) {
+                    for (i in index.places.indices) {
+                        if ((i and 255) == 0 && isCancelled()) return emptyList()
+                        val place = index.places[i]
                         if (!includeTransitStations && place.isTransitStation) continue
                         if (tok.isNotEmpty() && !place.rawNorm.startsWith(tok) && !tokensMatchWordsArray(placePrep.rawTokens, place.rawWords)) {
                             continue
@@ -849,6 +1002,7 @@ class AddressSearchRepository(context: Context) {
                 } else {
                     val seenPlaceIdx = HashSet<Int>(minOf(placeCandidates.size, 128))
                     for (i in placeCandidates.indices) {
+                        if ((i and 255) == 0 && isCancelled()) return emptyList()
                         val idx = placeCandidates[i]
                         if (!seenPlaceIdx.add(idx)) continue
                         val place = index.places[idx]
@@ -868,53 +1022,88 @@ class AddressSearchRepository(context: Context) {
 
                 matchedPlaces
                     .sortedWith(compareBy<IndexedPlace> { it.kindPriority }.thenBy { it.name })
-                    .take(60)
                     .forEach { place ->
-                        results.add(
-                            AddressResult(
-                                title = place.name,
-                                subtitle = placeSubtitle(place.kindStr),
-                                latitude = place.lat,
-                                longitude = place.lon,
-                                kind = if (place.isCity) ResultKind.CITY else ResultKind.PLACE,
-                                placeKind = place.kindStr,
-                                cityName = if (place.isCity) place.name else ""
+                        val rank = computeRankFromIndexed(
+                            place.rawNorm,
+                            place.expNorm,
+                            place.rawFuzzyWords,
+                            place.expFuzzyWords,
+                            rankPrep
+                        )
+                        val prefCityRank = if (place.isCity && normPreferredCity.isNotEmpty()) {
+                            val normPlace = OperatorTheme.normalizeHebrew(place.name)
+                            if (compactCityMatches(normPlace, normPreferredCity, prefCityAlias)) 0 else 1
+                        } else {
+                            1
+                        }
+                        rankedCandidates.add(
+                            RankedAddressResult(
+                                result = AddressResult(
+                                    title = place.name,
+                                    subtitle = placeSubtitle(place.kindStr),
+                                    latitude = place.lat,
+                                    longitude = place.lon,
+                                    kind = if (place.isCity) ResultKind.CITY else ResultKind.PLACE,
+                                    placeKind = place.kindStr,
+                                    cityName = if (place.isCity) place.name else ""
+                                ),
+                                rank = rank,
+                                prefCityRank = prefCityRank,
+                                kindPriority = if (place.isCity) 1 else 2
                             )
                         )
                     }
             }
 
+            if (isCancelled()) return emptyList()
+
             // 3. חיפוש רחובות מתוך האינדקס בזיכרון
-            val rawStreetQuery = rawStreetWords.ifBlank { trimmed }
-            val streetPrep = prepareQuery(rawStreetQuery)
             val matchedStreets = queryMatchedStreetsInMemory(
                 index = index,
                 streetQuery = streetPrep,
                 cityQuery = cityQueryPrep,
-                limit = 160
+                rankPrep = rankPrep,
+                normPreferredCity = normPreferredCity,
+                prefCityAlias = prefCityAlias,
+                lowRankLimit = 160,
+                isCancelled = isCancelled
             )
             for (street in matchedStreets) {
-                results.add(
-                    AddressResult(
-                        title = street.streetName,
-                        subtitle = if (street.city.isNotBlank()) {
-                            appContext.getString(R.string.address_kind_street_in_city, street.city)
-                        } else {
-                            appContext.getString(R.string.address_kind_street)
-                        },
-                        latitude = street.lat,
-                        longitude = street.lon,
-                        kind = ResultKind.STREET,
-                        cityName = street.city
+                rankedCandidates.add(
+                    RankedAddressResult(
+                        result = AddressResult(
+                            title = street.streetName,
+                            subtitle = if (street.city.isNotBlank()) {
+                                appContext.getString(R.string.address_kind_street_in_city, street.city)
+                            } else {
+                                appContext.getString(R.string.address_kind_street)
+                            },
+                            latitude = street.lat,
+                            longitude = street.lon,
+                            kind = ResultKind.STREET,
+                            cityName = street.city
+                        ),
+                        rank = computeRankFromIndexed(
+                            street.rawNorm,
+                            street.expNorm,
+                            street.rawFuzzyWords,
+                            street.expFuzzyWords,
+                            rankPrep
+                        ),
+                        prefCityRank = if (compactCityMatches(street.cityNormCompact, normPreferredCity, prefCityAlias)) 0 else 1,
+                        kindPriority = 3
                     )
                 )
             }
 
+            if (isCancelled()) return emptyList()
+
             // 4. אם המשתמש הקליד "שםרחוב שםעיר" בלי פסיק (כולל ערים בנות שתי מילים כמו "הרצל תל אביב")
-            val rawTokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val rawTokens = trimmed.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
             if (secondPart.isEmpty() && houseNumberToken == null && rawTokens.size >= 2) {
                 val maxCityWords = minOf(2, rawTokens.size - 1)
                 for (cityWordCount in 1..maxCityWords) {
+                    if (isCancelled()) return emptyList()
                     val splitIdx = rawTokens.size - cityWordCount
                     val possibleStreetRaw = rawTokens.subList(0, splitIdx).joinToString(" ")
                     val possibleCityRaw = rawTokens.subList(splitIdx, rawTokens.size).joinToString(" ")
@@ -922,21 +1111,36 @@ class AddressSearchRepository(context: Context) {
                         index = index,
                         streetQuery = prepareQuery(possibleStreetRaw),
                         cityQuery = prepareQuery(possibleCityRaw),
-                        limit = 40
+                        rankPrep = rankPrep,
+                        normPreferredCity = normPreferredCity,
+                        prefCityAlias = prefCityAlias,
+                        lowRankLimit = 40,
+                        isCancelled = isCancelled
                     )
                     for (street in comboStreets) {
-                        results.add(
-                            AddressResult(
-                                title = street.streetName,
-                                subtitle = if (street.city.isNotBlank()) {
-                                    appContext.getString(R.string.address_kind_street_in_city, street.city)
-                                } else {
-                                    appContext.getString(R.string.address_kind_street)
-                                },
-                                latitude = street.lat,
-                                longitude = street.lon,
-                                kind = ResultKind.STREET,
-                                cityName = street.city
+                        rankedCandidates.add(
+                            RankedAddressResult(
+                                result = AddressResult(
+                                    title = street.streetName,
+                                    subtitle = if (street.city.isNotBlank()) {
+                                        appContext.getString(R.string.address_kind_street_in_city, street.city)
+                                    } else {
+                                        appContext.getString(R.string.address_kind_street)
+                                    },
+                                    latitude = street.lat,
+                                    longitude = street.lon,
+                                    kind = ResultKind.STREET,
+                                    cityName = street.city
+                                ),
+                                rank = computeRankFromIndexed(
+                                    street.rawNorm,
+                                    street.expNorm,
+                                    street.rawFuzzyWords,
+                                    street.expFuzzyWords,
+                                    rankPrep
+                                ),
+                                prefCityRank = if (compactCityMatches(street.cityNormCompact, normPreferredCity, prefCityAlias)) 0 else 1,
+                                kindPriority = 3
                             )
                         )
                     }
@@ -946,38 +1150,29 @@ class AddressSearchRepository(context: Context) {
             // אם מאגר הכתובות טרם יובא או חלקי - מחזיר מה שנמצא בלי לקרוס
         }
 
-        val rankBaseQuery = rawQuery.split(",").firstOrNull()?.trim().orEmpty().ifBlank { trimmed }
-        val distinctResults = results.distinctBy { "${it.kind}|${it.title}|${it.subtitle}" }
+        if (isCancelled()) return emptyList()
 
-        val rankedResults = distinctResults.sortedWith(
-            compareBy<AddressResult>(
-                { item -> matchRank(item.title, rankBaseQuery) },
-                { item ->
-                    if (preferredCity.isBlank()) {
-                        1
-                    } else {
-                        val cityPart = when (item.kind) {
-                            ResultKind.CITY -> item.title
-                            ResultKind.STREET -> item.cityName
-                            ResultKind.ADDRESS -> item.cityName
-                            ResultKind.PLACE -> ""
-                        }
-                        if (cityPart.isNotEmpty() && TransitRepository.citiesMatch(cityPart, preferredCity)) 0 else 1
-                    }
-                },
-                { item ->
-                    when (item.kind) {
-                        ResultKind.ADDRESS -> 0
-                        ResultKind.CITY -> 1
-                        ResultKind.PLACE -> 2
-                        ResultKind.STREET -> 3
-                    }
-                },
-                { it.title }
+        val seenDistinct = HashSet<String>(rankedCandidates.size * 2)
+        val distinctResults = ArrayList<RankedAddressResult>(rankedCandidates.size)
+        for (entry in rankedCandidates) {
+            val item = entry.result
+            val key = "${item.kind}|${item.title}|${item.subtitle}"
+            if (seenDistinct.add(key)) {
+                distinctResults.add(entry)
+            }
+        }
+
+        return distinctResults
+            .sortedWith(
+                compareBy<RankedAddressResult>(
+                    { it.rank },
+                    { it.prefCityRank },
+                    { it.kindPriority },
+                    { it.result.title }
+                )
             )
-        )
-
-        return rankedResults.take(safeLimit)
+            .take(safeLimit)
+            .map { it.result }
     }
 
     /**
