@@ -275,8 +275,8 @@ fun StopSearchScreen(
     var departuresLimit by remember { mutableIntStateOf(10) }
 
     var filterMode by remember { mutableStateOf(StopFilterMode.NOW) }
-    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
-    var selectedTime by remember { mutableStateOf(LocalTime.now()) }
+    var selectedDate by remember { mutableStateOf(TransitScheduleRepository.nowIsrael().toLocalDate()) }
+    var selectedTime by remember { mutableStateOf(TransitScheduleRepository.nowIsrael().toLocalTime()) }
 
     var isMapFullScreen by remember { mutableStateOf(false) }
 
