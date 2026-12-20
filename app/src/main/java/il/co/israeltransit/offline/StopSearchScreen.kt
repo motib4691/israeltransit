@@ -360,7 +360,7 @@ fun StopSearchScreen(
         val stop = selectedStop
         if (stop != null) {
             val effectiveStopId = selectedPlatformId ?: stop.stopId
-            val nowTime = LocalDateTime.now()
+            val nowTime = TransitScheduleRepository.nowIsrael()
             val queryTime = if (filterMode == StopFilterMode.NOW) nowTime else LocalDateTime.of(selectedDate, selectedTime)
             departures = withContext(Dispatchers.IO) {
                 scheduleRepo.upcomingDepartures(effectiveStopId, now = queryTime, limit = departuresLimit)
@@ -775,7 +775,7 @@ fun StopSearchScreen(
                     if (departures.isEmpty()) {
                         Text(stringResource(R.string.ui_83e943), style = MaterialTheme.typography.bodySmall)
                     } else {
-                        val nowTime = LocalDateTime.now()
+                        val nowTime = TransitScheduleRepository.nowIsrael()
                         departures.forEach { dep ->
                             val diff = Duration.between(nowTime, dep.departureAt).toMinutes().coerceAtLeast(0)
                             UpcomingDepartureRow(
