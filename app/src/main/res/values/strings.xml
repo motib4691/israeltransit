@@ -92,7 +92,7 @@
     <string name="planner_my_location_btn">📍 המיקום שלי</string>
     <string name="planner_type_origin_label">הקלד מוצא</string>
     <string name="planner_type_dest_label">הקלד יעד</string>
-    <string name="planner_search_hint_description">הקלד שם/מספר תחנה, כתובת או שם עיר, ובחר מהרשימה את העיר, הרחוב או התחנה הרצויה. בבחירת שם תחנה עם שתי כיוונים המסלול יתוכנן לפי התחנה המתאימה לכיוון הנסיעה</string>
+    <string name="planner_search_hint_description">הקלד שם/מספר תחנה, כתובת או שם עיר, ובחר מהרשימה את העיר, הרחוב או התחנה הרצויה. בבחירת שם תחנה שיש לה שני כיוונים - המסלול יתוכנן אוטומטית לפי התחנה המתאימה לכיוון הנסיעה</string>
     <string name="planner_calculating_btn">מחשב מסלול...</string>
     <string name="planner_search_btn">חפש מסלול</string>
     <string name="planner_arrival_deadline_missed">לא ניתן להגיע עד לשעה המבוקשת. מוצגת הנסיעה הקרובה ביותר:</string>
@@ -424,7 +424,7 @@
     <string name="ui_8f6762">הורדת קובצי נתונים ומפה</string>
     <string name="ui_893caa">הנחיות לעדכון המאגרים:</string>
     <string name="ui_dd18d3">• חבילת המפה והניווט (israel-map-pack.zip): יציבה מאוד ומכילה את מפת הדרכים בישראל, אינדקס הכתובות ורשת ההליכה. אין צורך לעדכן אותה אלא אחת לתקופה ממושכת.</string>
-    <string name="ui_5b9ba8">• מאגר התחבורה (GTFS): מתעדכן בתחילת כל חודש עם לוחות זמנים ומסלולים חדשים. מומלץ לעדכן אותו אחת לחודש.</string>
+    <string name="ui_5b9ba8">• מאגר התחבורה (GTFS): מתעדכן בתחילת כל שבוע עם לוחות זמנים ומסלולים חדשים. מומלץ לעדכן אותו אחת לחודש.</string>
     <string name="ui_429116">קישורים ישירים להורדה:</string>
     <string name="ui_ce9d3b">מאגר נתוני תחבורה (israel-transit.sqlite.gz)</string>
     <string name="ui_4a3cf2">חבילת מפה וניווט לא מקוונת (israel-map-pack.zip)</string>
