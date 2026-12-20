@@ -7,8 +7,11 @@ import android.content.res.Resources
 import android.os.LocaleList
 import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
+import il.co.israeltransit.offline.database.TransitV6Codec
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 enum class AppLanguage(val languageTag: String, @StringRes val titleRes: Int) {
@@ -151,6 +154,11 @@ data class ClockChangeAlert(
     val message: String
 )
 
+data class DataExpiredAlert(
+    val endDateInt: Int,
+    val formattedEndDate: String
+)
+
 class TransitSettings(context: Context) {
 
     private val appContext = context.applicationContext ?: context
@@ -183,6 +191,8 @@ class TransitSettings(context: Context) {
         private const val KEY_ALIGHT_RINGTONE_URI = "alight_ringtone_uri"
         private const val KEY_ALIGHT_RINGTONE_TITLE = "alight_ringtone_title"
         private const val KEY_DISMISSED_CLOCK_CHANGE = "dismissed_clock_change_transition"
+        private const val KEY_DISMISSED_EXPIRED_DB_END_DATE = "dismissed_expired_db_end_date"
+        private const val KEY_DISMISSED_EXPIRED_UNTIL_EPOCH_DAY = "dismissed_expired_until_epoch_day"
 
         const val DEFAULT_MAX_TRANSFERS = 3
         const val DEFAULT_MIN_TRANSFER_MINUTES = 2
@@ -389,6 +399,50 @@ class TransitSettings(context: Context) {
     var dismissedClockChangeId: String?
         get() = preferences.getString(KEY_DISMISSED_CLOCK_CHANGE, null)
         set(value) { preferences.edit().putString(KEY_DISMISSED_CLOCK_CHANGE, value).apply() }
+
+    var dismissedExpiredDbEndDate: Int
+        get() = preferences.getInt(KEY_DISMISSED_EXPIRED_DB_END_DATE, 0)
+        set(value) { preferences.edit().putInt(KEY_DISMISSED_EXPIRED_DB_END_DATE, value).apply() }
+
+    var dismissedExpiredUntilEpochDay: Long
+        get() = preferences.getLong(KEY_DISMISSED_EXPIRED_UNTIL_EPOCH_DAY, 0L)
+        set(value) { preferences.edit().putLong(KEY_DISMISSED_EXPIRED_UNTIL_EPOCH_DAY, value).apply() }
+
+    fun dismissDatabaseExpiredAlert(endDateInt: Int) {
+        val untilEpochDay = LocalDate.now(ZoneId.of("Asia/Jerusalem")).plusMonths(1).toEpochDay()
+        preferences.edit()
+            .putInt(KEY_DISMISSED_EXPIRED_DB_END_DATE, endDateInt)
+            .putLong(KEY_DISMISSED_EXPIRED_UNTIL_EPOCH_DAY, untilEpochDay)
+            .apply()
+    }
+
+    /**
+     * בדיקה האם פג תוקף מאגר הנתונים לפי תאריך השירות האחרון בקובץ (ולא לפי מועד הייבוא).
+     * אם המשתמש לחץ 'אל תציג שוב', ההתראה תושתק למשך חודש או עד שקובץ נתונים חדש יפוג (המוקדם מביניהם).
+     */
+    fun checkDatabaseExpiredAlert(maxServiceDateInt: Int?): DataExpiredAlert? {
+        if (maxServiceDateInt == null || maxServiceDateInt <= 0) return null
+
+        return try {
+            val endDate = TransitV6Codec.fromDateInt(maxServiceDateInt) ?: return null
+            val today = LocalDate.now(ZoneId.of("Asia/Jerusalem"))
+            if (!today.isAfter(endDate)) return null
+
+            if (dismissedExpiredDbEndDate == maxServiceDateInt &&
+                today.toEpochDay() < dismissedExpiredUntilEpochDay
+            ) {
+                return null
+            }
+
+            val formattedDate = endDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+            DataExpiredAlert(
+                endDateInt = maxServiceDateInt,
+                formattedEndDate = formattedDate
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /**
      * בדיקה האם התרחשה החלפת שעון בישראל (קיץ/חורף) לאחר שהותקן מאגר הנתונים הנוכחי,
