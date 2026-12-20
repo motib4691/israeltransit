@@ -357,22 +357,19 @@ fun TransitApp(
         navigateBack()
     }
 
-    // בדיקת פקיעת תוקף מאגר הנתונים לפי תאריך השירות האחרון בקובץ
+   // בדיקת פקיעת תוקף מאגר הנתונים והתראת החלפת שעון קיץ / חורף ברקע
     var expiredAlert by remember { mutableStateOf<DataExpiredAlert?>(null) }
-    var expiredAlertChecked by rememberSaveable { mutableStateOf(false) }
+    var clockAlert by remember { mutableStateOf<ClockChangeAlert?>(null) }
+    var startupAlertsChecked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (!expiredAlertChecked) {
-            expiredAlertChecked = true
-            val maxDateInt = withContext(Dispatchers.IO) {
-                database.getMaxServiceDateInt()
+        if (!startupAlertsChecked) {
+            startupAlertsChecked = true
+            val (maxDateInt, lastUpdateMillis) = withContext(Dispatchers.IO) {
+                database.getMaxServiceDateInt() to database.getLastUpdateDate()
             }
             expiredAlert = settings.checkDatabaseExpiredAlert(maxDateInt)
+            clockAlert = settings.checkClockChangeAlert(lastUpdateMillis)
         }
-    }
-
-    // בדיקת התראת החלפת שעון קיץ / חורף
-    var clockAlert by remember {
-        mutableStateOf(settings.checkClockChangeAlert(database.getLastUpdateDate()))
     }
 
     val currentDensity = LocalDensity.current
