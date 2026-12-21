@@ -1,0 +1,18 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/splash_vector_logo">
+
+    <target android:name="path_top_left_t" android:animation="@animator/anim_draw_path" />
+    <target android:name="path_top_left_edge" android:animation="@animator/anim_draw_path" />
+    <target android:name="path_top_right" android:animation="@animator/anim_draw_path" />
+    <target android:name="path_top_right_curve" android:animation="@animator/anim_draw_path" />
+    <target android:name="path_bottom_left_loop" android:animation="@animator/anim_draw_path" />
+    <target android:name="path_bottom_left_branch" android:animation="@animator/anim_draw_path" />
+    <target android:name="path_bottom_right_orange" android:animation="@animator/anim_draw_path" />
+
+    <target android:name="wifi_group" android:animation="@animator/anim_scale_in" />
+    <target android:name="bus_group" android:animation="@animator/anim_scale_in" />
+    <target android:name="train_group" android:animation="@animator/anim_scale_in" />
+    <target android:name="pins_group" android:animation="@animator/anim_scale_in" />
+
+    <target android:name="outer_frame" android:animation="@animator/anim_draw_frame" />
+</animated-vector>
