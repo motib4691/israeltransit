@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -64,6 +66,7 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import kotlin.math.roundToInt
 
 private enum class StopFilterMode {
     NOW,
@@ -284,6 +287,9 @@ fun StopSearchScreen(
     var historyItemToDelete by remember { mutableStateOf<String?>(null) }
 
     val focusRequester = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
+    var searchFieldTopY by remember { mutableIntStateOf(0) }
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
 
     LaunchedEffect(Unit) {
         if (selectedStop == null && savedSelectedStopId == null) {
@@ -337,9 +343,17 @@ fun StopSearchScreen(
         }
     }
 
+    LaunchedEffect(selectedStop == null, query.isNotBlank(), groupedResults.size, imeBottomPx, searchFieldTopY) {
+        if (selectedStop == null && query.isNotBlank() && searchFieldTopY > 0) {
+            delay(80)
+            scrollState.animateScrollTo(searchFieldTopY)
+        }
+    }
+
     LaunchedEffect(selectedStop?.stopId) {
         val stop = selectedStop
         if (stop != null) {
+            scrollState.scrollTo(0)
             if (stop.latitude == null || stop.longitude == null) {
                 val coords = withContext(Dispatchers.IO) {
                     loadStopCoordinatesById(database, stop.stopId)
@@ -519,495 +533,512 @@ fun StopSearchScreen(
         return
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(sectionSpacing)
+            .imePadding()
     ) {
-        SearchScreenTopHeader(
-            title = if (selectedStop == null) stringResource(R.string.ui_07ae91) else stringResource(R.string.ui_286744),
-            onBack = onBack
-        )
+        val viewportHeight = maxHeight
 
-        if (selectedStop == null) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                label = { Text(stringResource(R.string.ui_0b08a0)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) { Text("✕") }
-                    }
-                }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(sectionSpacing)
+        ) {
+            SearchScreenTopHeader(
+                title = if (selectedStop == null) stringResource(R.string.ui_07ae91) else stringResource(R.string.ui_286744),
+                onBack = onBack
             )
 
-            if (query.isBlank() && searchHistory.isNotEmpty()) {
-                Text(stringResource(R.string.ui_4ef76b), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    searchHistory.forEach { item ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .combinedClickable(
-                                    onClick = { query = item },
-                                    onLongClick = { historyItemToDelete = item }
-                                )
-                                .padding(2.dp)
-                        ) {
-                            Text(item, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), fontSize = 12.sp)
+            if (selectedStop == null) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onGloballyPositioned { coords ->
+                            searchFieldTopY = coords.positionInParent().y.roundToInt()
+                        },
+                    label = { Text(stringResource(R.string.ui_0b08a0)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) { Text("✕") }
+                        }
+                    }
+                )
+
+                if (query.isBlank() && searchHistory.isNotEmpty()) {
+                    Text(stringResource(R.string.ui_4ef76b), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        searchHistory.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .combinedClickable(
+                                        onClick = { query = item },
+                                        onLongClick = { historyItemToDelete = item }
+                                    )
+                                    .padding(2.dp)
+                            ) {
+                                Text(item, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), fontSize = 12.sp)
+                            }
                         }
                     }
                 }
-            }
 
-            groupedResults.forEach { group ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = cardVerticalPad),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = resultCardBorder,
-                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    SearchHistoryHelper.addHistory(context, "stop_history", group.stop1.name)
-                                    savedSelectedStopId = group.stop1.stopId
-                                    selectedStop = group.stop1
-                                }
-                                .padding(cardPad),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                if (group.customName != null) {
-                                    Text("⭐ ${group.customName}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
-                                    Text(group.baseName, fontSize = 12.sp)
-                                } else {
-                                    Text(group.baseName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(stringResource(R.string.ui_5d32ff, group.stop1.stopCode), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                            }
-                            Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        }
-
-                        if (group.stop2 != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                groupedResults.forEach { group ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = cardVerticalPad),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = resultCardBorder,
+                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                    ) {
+                        Column {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        SearchHistoryHelper.addHistory(context, "stop_history", group.stop2.name)
-                                        savedSelectedStopId = group.stop2.stopId
-                                        selectedStop = group.stop2
+                                        SearchHistoryHelper.addHistory(context, "stop_history", group.stop1.name)
+                                        savedSelectedStopId = group.stop1.stopId
+                                        selectedStop = group.stop1
                                     }
                                     .padding(cardPad),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(group.stop2.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    if (group.customName != null) {
+                                        Text("⭐ ${group.customName}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                                        Text(group.baseName, fontSize = 12.sp)
+                                    } else {
+                                        Text(group.baseName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    }
                                     Spacer(modifier = Modifier.height(2.dp))
-                                    Text(stringResource(R.string.ui_5d32ff, group.stop2.stopCode), color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
+                                    Text(stringResource(R.string.ui_5d32ff, group.stop1.stopCode), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                                 }
-                                Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
+                                Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            }
+
+                            if (group.stop2 != null) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            SearchHistoryHelper.addHistory(context, "stop_history", group.stop2.name)
+                                            savedSelectedStopId = group.stop2.stopId
+                                            selectedStop = group.stop2
+                                        }
+                                        .padding(cardPad),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(group.stop2.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(stringResource(R.string.ui_5d32ff, group.stop2.stopCode), color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
+                                    }
+                                    Text(dirArrow, fontSize = 16.sp, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
                 }
-            }
-        } else {
-            val stop = selectedStop!!
-            val activePlatform = platforms.firstOrNull { it.stopId == selectedPlatformId }
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(
-                    width = if (highContrast) 1.5.dp else 1.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrast) 0.40f else 0.15f)
-                ),
-                elevation = CardDefaults.cardElevation(2.dp)
-            ) {
-                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stop.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = if (activePlatform != null) {
-                            stringResource(R.string.ui_53b5a3, stop.stopCode, activePlatform.displayLabel, activePlatform.stopCode)
-                        } else {
-                            stringResource(R.string.ui_5d32ff, stop.stopCode)
-                        },
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
+                if (query.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(viewportHeight))
+                }
+            } else {
+                val stop = selectedStop!!
+                val activePlatform = platforms.firstOrNull { it.stopId == selectedPlatformId }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        onPlanRouteFrom?.let {
-                            RouteFromButton(onClick = { it(stop) }, modifier = Modifier.weight(1f))
-                        }
-                        onPlanRouteTo?.let {
-                            RouteToButton(onClick = { it(stop) }, modifier = Modifier.weight(1f))
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val prefs = context.getSharedPreferences("saved_transit_stops", Context.MODE_PRIVATE)
-                                val array = try { JSONArray(prefs.getString("stops", "[]")) } catch (_: Exception) { JSONArray() }
-                                var alreadySaved = false
-                                for (i in 0 until array.length()) {
-                                    if (array.optJSONObject(i)?.optString("stopId") == stop.stopId) {
-                                        alreadySaved = true
-                                        break
-                                    }
-                                }
-                                if (!alreadySaved) {
-                                    val obj = org.json.JSONObject().apply {
-                                        put("stopId", stop.stopId)
-                                        put("stopName", stop.name)
-                                        put("customName", stop.name)
-                                        put("stopCode", stop.stopCode)
-                                    }
-                                    array.put(obj)
-                                    prefs.edit().putString("stops", array.toString()).apply()
-                                }
-                                android.widget.Toast.makeText(
-                                    context,
-                                    context.getString(R.string.stop_added_to_my_stops),
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = if (highContrast) 1.5.dp else 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (highContrast) 0.40f else 0.15f)
+                    ),
+                    elevation = CardDefaults.cardElevation(2.dp)
+                ) {
+                    Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stop.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (activePlatform != null) {
+                                stringResource(R.string.ui_53b5a3, stop.stopCode, activePlatform.displayLabel, activePlatform.stopCode)
+                            } else {
+                                stringResource(R.string.ui_5d32ff, stop.stopCode)
                             },
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.ui_96bfed), fontSize = 12.sp)
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            onPlanRouteFrom?.let {
+                                RouteFromButton(onClick = { it(stop) }, modifier = Modifier.weight(1f))
+                            }
+                            onPlanRouteTo?.let {
+                                RouteToButton(onClick = { it(stop) }, modifier = Modifier.weight(1f))
+                            }
                         }
 
-                        if (oppositeStop != null) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = {
-                                    selectedPlatformId = null
-                                    savedSelectedStopId = oppositeStop!!.stopId
-                                    selectedStop = oppositeStop
+                                    val prefs = context.getSharedPreferences("saved_transit_stops", Context.MODE_PRIVATE)
+                                    val array = try { JSONArray(prefs.getString("stops", "[]")) } catch (_: Exception) { JSONArray() }
+                                    var alreadySaved = false
+                                    for (i in 0 until array.length()) {
+                                        if (array.optJSONObject(i)?.optString("stopId") == stop.stopId) {
+                                            alreadySaved = true
+                                            break
+                                        }
+                                    }
+                                    if (!alreadySaved) {
+                                        val obj = org.json.JSONObject().apply {
+                                            put("stopId", stop.stopId)
+                                            put("stopName", stop.name)
+                                            put("customName", stop.name)
+                                            put("stopCode", stop.stopCode)
+                                        }
+                                        array.put(obj)
+                                        prefs.edit().putString("stops", array.toString()).apply()
+                                    }
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        context.getString(R.string.stop_added_to_my_stops),
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
                                 },
                                 shape = RoundedCornerShape(20.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(stringResource(R.string.ui_450f79), fontSize = 12.sp)
-                            }
-                        }
-                    }
-
-                    if (platforms.isNotEmpty()) {
-                        FilledTonalButton(
-                            onClick = { showPlatformPickerDialog = true },
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = if (activePlatform != null) {
-                                    stringResource(R.string.ui_f5cbac, activePlatform.displayLabel)
-                                } else {
-                                    stringResource(R.string.ui_0ba747, platforms.size)
-                                },
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = cardBorder,
-                elevation = CardDefaults.cardElevation(2.dp)
-            ) {
-                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.ui_c20379), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = filterMode == StopFilterMode.NOW,
-                            onClick = { filterMode = StopFilterMode.NOW },
-                            label = { Text(stringResource(R.string.ui_62c60a)) },
-                            shape = RoundedCornerShape(20.dp)
-                        )
-                        FilterChip(
-                            selected = filterMode == StopFilterMode.CUSTOM,
-                            onClick = {
-                                DatePickerDialog(context, { _, y, m, d ->
-                                    selectedDate = LocalDate.of(y, m + 1, d)
-                                    filterMode = StopFilterMode.CUSTOM
-                                }, selectedDate.year, selectedDate.monthValue - 1, selectedDate.dayOfMonth).show()
-                            },
-                            label = {
-                                Text(
-                                    if (filterMode == StopFilterMode.CUSTOM) {
-                                        "${selectedDate.dayOfMonth}/${selectedDate.monthValue}"
-                                    } else {
-                                        stringResource(R.string.ui_a92e9d)
-                                    }
-                                )
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                TimePickerDialog(context, { _, h, min ->
-                                    selectedTime = LocalTime.of(h, min)
-                                    filterMode = StopFilterMode.CUSTOM
-                                }, selectedTime.hour, selectedTime.minute, true).show()
-                            },
-                            label = { Text("${selectedTime.format(timeFormatter)} ▾") },
-                            shape = RoundedCornerShape(20.dp)
-                        )
-                    }
-
-                    if (departures.isEmpty()) {
-                        Text(stringResource(R.string.ui_83e943), style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        val nowTime = TransitScheduleRepository.nowIsrael()
-                        departures.forEach { dep ->
-                            val diff = Duration.between(nowTime, dep.departureAt).toMinutes().coerceAtLeast(0)
-                            UpcomingDepartureRow(
-                                dep = dep,
-                                diffMinutes = diff,
-                                onClick = { onNavigateToLine(dep.routeId, dep.lineNumber) }
-                            )
-                        }
-
-                        FilledTonalButton(
-                            onClick = {
-                                departuresLimit = if (departuresLimit == 10) 30 else 10
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                        ) {
-                            Text(if (departuresLimit == 10) stringResource(R.string.ui_5652c1) else stringResource(R.string.ui_51efc4))
-                        }
-                    }
-                }
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = cardBorder,
-                elevation = CardDefaults.cardElevation(2.dp)
-            ) {
-                Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.ui_9a66c2), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-
-                    if (groupedLines.isEmpty()) {
-                        Text(stringResource(R.string.ui_5be669), style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        val normStopCity = OperatorTheme.normalizeHebrew(stopCity)
-                        val cityHighlightColor = MaterialTheme.colorScheme.primary
-
-                        groupedLines.forEach { lineGroup ->
-                            val line = lineGroup.primaryLine
-                            val normOrigCity = OperatorTheme.normalizeHebrew(line.originCity)
-                            val normDestCity = OperatorTheme.normalizeHebrew(line.destinationCity)
-                            val isUrbanLine = (line.originCity.isBlank() && line.destinationCity.isBlank()) ||
-                                (normOrigCity.isNotBlank() && normDestCity.isNotBlank() &&
-                                    (normOrigCity == normDestCity || normOrigCity.contains(normDestCity) || normDestCity.contains(normOrigCity)))
-
-                            val showOrigCity = !isUrbanLine && line.originCity.isNotBlank() &&
-                                (normStopCity.isBlank() || (!normOrigCity.contains(normStopCity) && !normStopCity.contains(normOrigCity)))
-                            val showDestCity = !isUrbanLine && line.destinationCity.isNotBlank() &&
-                                (normStopCity.isBlank() || (!normDestCity.contains(normStopCity) && !normStopCity.contains(normDestCity)))
-
-                            val matchingStatuses = lineGroup.routeIds.mapNotNull { lineStatuses[it] }
-                            val status = if (matchingStatuses.isEmpty()) {
-                                null
-                            } else {
-                                TransitScheduleRepository.LineStopStatus(
-                                    isActiveToday = matchingStatuses.any { it.isActiveToday },
-                                    upcomingMinutes = matchingStatuses
-                                        .flatMap { it.upcomingMinutes }
-                                        .distinct()
-                                        .sorted()
-                                        .take(3),
-                                    isDropOffOnlyAtStop = matchingStatuses.all { it.isDropOffOnlyAtStop }
-                                )
+                                Text(stringResource(R.string.ui_96bfed), fontSize = 12.sp)
                             }
 
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onNavigateToLine(line.routeId, line.lineNumber) }
-                                    .padding(vertical = 3.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            if (oppositeStop != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedPlatformId = null
+                                        savedSelectedStopId = oppositeStop!!.stopId
+                                        selectedStop = oppositeStop
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.width(84.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        TransitLineBadge(lineNumber = line.lineNumber, agencyName = line.agencyName)
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = line.agencyName,
-                                            fontSize = 10.sp,
-                                            lineHeight = 12.sp,
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val originPrefixText = stringResource(
-                                            R.string.stop_line_origin,
-                                            bidi(line.originName.ifBlank { line.name })
-                                        )
-                                        val originAnnotated = buildAnnotatedString {
-                                            append(originPrefixText)
-                                            if (showOrigCity) {
-                                                append(" ")
-                                                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = cityHighlightColor)) {
-                                                    append("(${bidi(line.originCity)})")
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = originAnnotated,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Normal,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-
-                                        if (line.destinationName.isNotBlank()) {
-                                            val destPrefixText = stringResource(
-                                                R.string.stop_line_dest,
-                                                bidi(line.destinationName)
-                                            )
-                                            val destAnnotated = buildAnnotatedString {
-                                                append(destPrefixText)
-                                                if (showDestCity) {
-                                                    append(" ")
-                                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = cityHighlightColor)) {
-                                                        append("(${bidi(line.destinationCity)})")
-                                                    }
-                                                }
-                                            }
-                                            Text(
-                                                text = destAnnotated,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.height(4.dp))
-
-                                        when {
-                                            status == null || !status.isActiveToday -> {
-                                                Text(
-                                                    text = stringResource(R.string.ui_214acd),
-                                                    color = MaterialTheme.colorScheme.error,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            }
-                                            status.isDropOffOnlyAtStop -> {
-                                                Text(
-                                                    text = stringResource(R.string.line_drop_off_only),
-                                                    color = Color(0xFFC62828),
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            status.upcomingMinutes.isEmpty() -> {
-                                                Text(
-                                                    text = stringResource(R.string.ui_9ac0f8),
-                                                    color = MaterialTheme.colorScheme.outline,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                            else -> {
-                                                Text(
-                                                    text = stringResource(
-                                                        R.string.stop_line_in_minutes,
-                                                        status.upcomingMinutes.joinToString(" • ")
-                                                    ),
-                                                    color = Color(0xFF2E7D32),
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Text(dirArrow, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    Text(stringResource(R.string.ui_450f79), fontSize = 12.sp)
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            if (mapStorage.isMapAvailable()) {
-                val lat = stop.latitude
-                val lon = stop.longitude
-                var stopMapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
-
-                LaunchedEffect(stopMapInstance, lat, lon) {
-                    if (stopMapInstance != null && lat != null && lon != null) {
-                        renderStopMarkerOnMap(stopMapInstance!!, lat, lon)
+                        if (platforms.isNotEmpty()) {
+                            FilledTonalButton(
+                                onClick = { showPlatformPickerDialog = true },
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (activePlatform != null) {
+                                        stringResource(R.string.ui_f5cbac, activePlatform.displayLabel)
+                                    } else {
+                                        stringResource(R.string.ui_0ba747, platforms.size)
+                                    },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
 
                 Card(
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    border = cardBorder
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = cardBorder,
+                    elevation = CardDefaults.cardElevation(2.dp)
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        OfflineMapView(
-                            pmtilesFile = mapStorage.getMapFile(),
-                            modifier = Modifier.fillMaxSize(),
-                            initialLatitude = lat ?: 31.7683,
-                            initialLongitude = lon ?: 35.2137,
-                            initialZoom = 16.0,
-                            onMapReady = { map ->
-                                stopMapInstance = map
-                                if (lat != null && lon != null) {
-                                    renderStopMarkerOnMap(map, lat, lon)
+                    Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.ui_c20379), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = filterMode == StopFilterMode.NOW,
+                                onClick = { filterMode = StopFilterMode.NOW },
+                                label = { Text(stringResource(R.string.ui_62c60a)) },
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                            FilterChip(
+                                selected = filterMode == StopFilterMode.CUSTOM,
+                                onClick = {
+                                    DatePickerDialog(context, { _, y, m, d ->
+                                        selectedDate = LocalDate.of(y, m + 1, d)
+                                        filterMode = StopFilterMode.CUSTOM
+                                    }, selectedDate.year, selectedDate.monthValue - 1, selectedDate.dayOfMonth).show()
+                                },
+                                label = {
+                                    Text(
+                                        if (filterMode == StopFilterMode.CUSTOM) {
+                                            "${selectedDate.dayOfMonth}/${selectedDate.monthValue}"
+                                        } else {
+                                            stringResource(R.string.ui_a92e9d)
+                                        }
+                                    )
+                                },
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    TimePickerDialog(context, { _, h, min ->
+                                        selectedTime = LocalTime.of(h, min)
+                                        filterMode = StopFilterMode.CUSTOM
+                                    }, selectedTime.hour, selectedTime.minute, true).show()
+                                },
+                                label = { Text("${selectedTime.format(timeFormatter)} ▾") },
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                        }
+
+                        if (departures.isEmpty()) {
+                            Text(stringResource(R.string.ui_83e943), style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            val nowTime = TransitScheduleRepository.nowIsrael()
+                            departures.forEach { dep ->
+                                val diff = Duration.between(nowTime, dep.departureAt).toMinutes().coerceAtLeast(0)
+                                UpcomingDepartureRow(
+                                    dep = dep,
+                                    diffMinutes = diff,
+                                    onClick = { onNavigateToLine(dep.routeId, dep.lineNumber) }
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    departuresLimit = if (departuresLimit == 10) 30 else 10
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                            ) {
+                                Text(if (departuresLimit == 10) stringResource(R.string.ui_5652c1) else stringResource(R.string.ui_51efc4))
+                            }
+                        }
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = cardBorder,
+                    elevation = CardDefaults.cardElevation(2.dp)
+                ) {
+                    Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.ui_9a66c2), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+
+                        if (groupedLines.isEmpty()) {
+                            Text(stringResource(R.string.ui_5be669), style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            val normStopCity = OperatorTheme.normalizeHebrew(stopCity)
+                            val cityHighlightColor = MaterialTheme.colorScheme.primary
+
+                            groupedLines.forEach { lineGroup ->
+                                val line = lineGroup.primaryLine
+                                val normOrigCity = OperatorTheme.normalizeHebrew(line.originCity)
+                                val normDestCity = OperatorTheme.normalizeHebrew(line.destinationCity)
+                                val isUrbanLine = (line.originCity.isBlank() && line.destinationCity.isBlank()) ||
+                                    (normOrigCity.isNotBlank() && normDestCity.isNotBlank() &&
+                                        (normOrigCity == normDestCity || normOrigCity.contains(normDestCity) || normDestCity.contains(normOrigCity)))
+
+                                val showOrigCity = !isUrbanLine && line.originCity.isNotBlank() &&
+                                    (normStopCity.isBlank() || (!normOrigCity.contains(normStopCity) && !normStopCity.contains(normOrigCity)))
+                                val showDestCity = !isUrbanLine && line.destinationCity.isNotBlank() &&
+                                    (normStopCity.isBlank() || (!normDestCity.contains(normStopCity) && !normStopCity.contains(normDestCity)))
+
+                                val matchingStatuses = lineGroup.routeIds.mapNotNull { lineStatuses[it] }
+                                val status = if (matchingStatuses.isEmpty()) {
+                                    null
+                                } else {
+                                    TransitScheduleRepository.LineStopStatus(
+                                        isActiveToday = matchingStatuses.any { it.isActiveToday },
+                                        upcomingMinutes = matchingStatuses
+                                            .flatMap { it.upcomingMinutes }
+                                            .distinct()
+                                            .sorted()
+                                            .take(3),
+                                        isDropOffOnlyAtStop = matchingStatuses.all { it.isDropOffOnlyAtStop }
+                                    )
+                                }
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onNavigateToLine(line.routeId, line.lineNumber) }
+                                        .padding(vertical = 3.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.width(84.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            TransitLineBadge(lineNumber = line.lineNumber, agencyName = line.agencyName)
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = line.agencyName,
+                                                fontSize = 10.sp,
+                                                lineHeight = 12.sp,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val originPrefixText = stringResource(
+                                                R.string.stop_line_origin,
+                                                bidi(line.originName.ifBlank { line.name })
+                                            )
+                                            val originAnnotated = buildAnnotatedString {
+                                                append(originPrefixText)
+                                                if (showOrigCity) {
+                                                    append(" ")
+                                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = cityHighlightColor)) {
+                                                        append("(${bidi(line.originCity)})")
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = originAnnotated,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Normal,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+
+                                            if (line.destinationName.isNotBlank()) {
+                                                val destPrefixText = stringResource(
+                                                    R.string.stop_line_dest,
+                                                    bidi(line.destinationName)
+                                                )
+                                                val destAnnotated = buildAnnotatedString {
+                                                    append(destPrefixText)
+                                                    if (showDestCity) {
+                                                        append(" ")
+                                                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = cityHighlightColor)) {
+                                                            append("(${bidi(line.destinationCity)})")
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = destAnnotated,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(4.dp))
+
+                                            when {
+                                                status == null || !status.isActiveToday -> {
+                                                    Text(
+                                                        text = stringResource(R.string.ui_214acd),
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                }
+                                                status.isDropOffOnlyAtStop -> {
+                                                    Text(
+                                                        text = stringResource(R.string.line_drop_off_only),
+                                                        color = Color(0xFFC62828),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                status.upcomingMinutes.isEmpty() -> {
+                                                    Text(
+                                                        text = stringResource(R.string.ui_9ac0f8),
+                                                        color = MaterialTheme.colorScheme.outline,
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
+                                                else -> {
+                                                    Text(
+                                                        text = stringResource(
+                                                            R.string.stop_line_in_minutes,
+                                                            status.upcomingMinutes.joinToString(" • ")
+                                                        ),
+                                                        color = Color(0xFF2E7D32),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Text(dirArrow, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
-                        )
-                        FilledTonalButton(
-                            onClick = { isMapFullScreen = true },
-                            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Text(stringResource(R.string.ui_401142), fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                if (mapStorage.isMapAvailable()) {
+                    val lat = stop.latitude
+                    val lon = stop.longitude
+                    var stopMapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
+
+                    LaunchedEffect(stopMapInstance, lat, lon) {
+                        if (stopMapInstance != null && lat != null && lon != null) {
+                            renderStopMarkerOnMap(stopMapInstance!!, lat, lon)
+                        }
+                    }
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = cardBorder
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            OfflineMapView(
+                                pmtilesFile = mapStorage.getMapFile(),
+                                modifier = Modifier.fillMaxSize(),
+                                initialLatitude = lat ?: 31.7683,
+                                initialLongitude = lon ?: 35.2137,
+                                initialZoom = 16.0,
+                                onMapReady = { map ->
+                                    stopMapInstance = map
+                                    if (lat != null && lon != null) {
+                                        renderStopMarkerOnMap(map, lat, lon)
+                                    }
+                                }
+                            )
+                            FilledTonalButton(
+                                onClick = { isMapFullScreen = true },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Text(stringResource(R.string.ui_401142), fontSize = 11.sp)
+                            }
                         }
                     }
                 }
