@@ -41,7 +41,7 @@ class TransitRouteEngine(
     companion object {
         const val MAX_ALLOWED_TRANSFERS = 5
         private const val MAX_JOURNEY_MINUTES = 720L
-        const val DEFAULT_MINIMUM_TRANSFER_MINUTES = 2L
+        const val DEFAULT_MINIMUM_TRANSFER_MINUTES = 4L
         const val MAX_WALK_TRANSFER_DISTANCE_METERS = 450.0
         const val MAX_TRANSFER_WALK_MINUTES = 6L
         private const val WALK_URBAN_DETOUR_FACTOR = 1.25
@@ -51,6 +51,10 @@ class TransitRouteEngine(
         private const val MAX_WALK_ONLY_AIR_METERS = 950.0
         private const val MAX_WALK_ONLY_MINUTES = 15L
         private const val MAX_ENDPOINT_CANDIDATES = 10
+        private const val MAX_COVERAGE_ENDPOINT_CANDIDATES = 16
+        private const val MIN_ENDPOINT_CANDIDATES = 3
+        const val MAX_TRANSFER_NEIGHBORS = 16
+        private const val RAIL_STATION_CITY_MAX_DISTANCE_METERS = 500.0
         const val CITY_TO_CITY_MAX_RESULTS = 10
         private const val MAX_TRANSIT_AIR_SPEED_MPS = 45.0
         private const val MIN_GH_REFINE_DISTANCE_METERS = 55.0
@@ -74,6 +78,15 @@ class TransitRouteEngine(
             "בנימינהגבעתעדה" to "בנימינה",
             "קדימה" to "קדימהצורן",
             "קדימהצורן" to "קדימה"
+        )
+
+        // תחנות רכבת ששמן מתאים לעיר/מועצה אחרת מזו שבה הן נמצאות בפועל (שם תחנה מנורמל -> עיר מנורמלת)
+        private val RAIL_STATION_CITY_OVERRIDES = mapOf(
+            "חוףהכרמל" to "חיפה",
+            "סגולה" to "פתחתקווה",
+            "קיסריהפרדסחנה" to "פרדסחנהכרכור",
+            "שומרוןטייבה" to "טייבה",
+            "צומתחולון" to "חולון"
         )
 
         private val networkLock = Any()
@@ -353,9 +366,26 @@ class TransitRouteEngine(
                 }
             }
 
-            val sorted = candidates
+            val sortedAll = candidates
                 .sortedWith(compareBy<TransferNeighbor> { it.walkMinutes }.thenBy { it.distanceMeters })
-                .take(8)
+
+            // מכל התחנות שבטווח ההליכה נשארות רק אלה שמוסיפות קו חדש
+            // (קו שלא עוצר כבר בתחנה הנוכחית או באחת השכנות הקרובות יותר).
+            val coveredRoutes = HashSet<Int>()
+            for (pId in patternsByStop[stopIdx]) {
+                val rIdx = patterns[pId]?.routeIdx ?: continue
+                coveredRoutes.add(rIdx)
+            }
+            val sorted = ArrayList<TransferNeighbor>()
+            for (neighbor in sortedAll) {
+                if (sorted.size >= MAX_TRANSFER_NEIGHBORS) break
+                var addsRoute = false
+                for (pId in patternsByStop[neighbor.stopIdx]) {
+                    val rIdx = patterns[pId]?.routeIdx ?: continue
+                    if (coveredRoutes.add(rIdx)) addsRoute = true
+                }
+                if (addsRoute) sorted.add(neighbor)
+            }
             transferCache.compareAndSet(stopIdx, null, sorted)
             return transferCache.get(stopIdx) ?: sorted
         }
@@ -499,6 +529,103 @@ class TransitRouteEngine(
     private fun extractCityFromStopDesc(desc: String): String {
         if (desc.isBlank()) return ""
         return CITY_REGEX.find(desc)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
+    /**
+     * תחנות רכבת בנתוני משרד התחבורה מגיעות בלי שדה "עיר", ולכן חיפושים שמערבים עיר
+     * (עיר לעיר, עיר לתחנה, עיר לכתובת) לא כללו אותן בכלל.
+     * כאן משלימים עיר לכל תחנה כזו: קודם לפי טבלת חריגים, אחר כך לפי שם התחנה,
+     * ואם אין התאמה - לפי התחנה הקרובה ביותר (עד 500 מ') שיש לה עיר.
+     */
+    private fun fillMissingCitiesForRailStops(
+        stopCityNorms: Array<String>,
+        stopNames: Array<String>,
+        stopLats: DoubleArray,
+        stopLons: DoubleArray,
+        patternsByStop: Array<IntArray>,
+        patterns: Array<PatternData?>,
+        routeIsRail: BooleanArray
+    ) {
+        val stopCount = stopCityNorms.size
+        val hadCity = BooleanArray(stopCount) { stopCityNorms[it].isNotEmpty() }
+
+        val railStops = ArrayList<Int>()
+        for (idx in 0 until stopCount) {
+            if (hadCity[idx]) continue
+            var servesRail = false
+            for (pId in patternsByStop[idx]) {
+                val rIdx = patterns[pId]?.routeIdx ?: continue
+                if (rIdx in routeIsRail.indices && routeIsRail[rIdx]) {
+                    servesRail = true
+                    break
+                }
+            }
+            if (servesRail) railStops.add(idx)
+        }
+        if (railStops.isEmpty()) return
+
+        val knownCities = HashSet<String>()
+        for (idx in 0 until stopCount) {
+            if (hadCity[idx]) knownCities.add(stopCityNorms[idx])
+        }
+        if (knownCities.isEmpty()) return
+
+        val unresolved = ArrayList<Int>()
+        for (idx in railStops) {
+            val nameNorm = OperatorTheme.normalizeHebrew(stopNames[idx])
+
+            val overrideCity = RAIL_STATION_CITY_OVERRIDES[nameNorm]
+            if (overrideCity != null && knownCities.contains(overrideCity)) {
+                stopCityNorms[idx] = overrideCity
+                continue
+            }
+
+            var bestCity = ""
+            var bestLen = 0
+            for (city in knownCities) {
+                if (city.length >= 3 && city.length > bestLen && nameNorm.startsWith(city)) {
+                    bestCity = city
+                    bestLen = city.length
+                }
+            }
+            for ((aliasKey, aliasTarget) in CITY_ALIASES) {
+                if (aliasKey.length >= 3 &&
+                    aliasKey.length > bestLen &&
+                    nameNorm.startsWith(aliasKey) &&
+                    knownCities.contains(aliasTarget)
+                ) {
+                    bestCity = aliasTarget
+                    bestLen = aliasKey.length
+                }
+            }
+
+            if (bestCity.isNotEmpty()) {
+                stopCityNorms[idx] = bestCity
+            } else {
+                unresolved.add(idx)
+            }
+        }
+
+        for (idx in unresolved) {
+            val lat = stopLats[idx]
+            val lon = stopLons[idx]
+            if (!lat.isFinite() || !lon.isFinite()) continue
+            var bestDist = RAIL_STATION_CITY_MAX_DISTANCE_METERS
+            var bestCity = ""
+            for (j in 0 until stopCount) {
+                if (!hadCity[j]) continue
+                val tLat = stopLats[j]
+                val tLon = stopLons[j]
+                if (!tLat.isFinite() || !tLon.isFinite()) continue
+                if (abs(lat - tLat) > 0.006 || abs(lon - tLon) > 0.006) continue
+                val d = calculateDistanceMeters(lat, lon, tLat, tLon) ?: continue
+                if (d <= bestDist) {
+                    bestDist = d
+                    bestCity = stopCityNorms[j]
+                }
+            }
+            if (bestCity.isNotEmpty()) stopCityNorms[idx] = bestCity
+        }
     }
 
     private fun loadNetworkFromDatabase(db: SQLiteDatabase): TransitNetwork {
@@ -843,6 +970,16 @@ class TransitRouteEngine(
             stopToPatternLists[idx].toIntArray()
         }
 
+        fillMissingCitiesForRailStops(
+            stopCityNorms = stopCityNorms,
+            stopNames = stopNames,
+            stopLats = stopLats,
+            stopLons = stopLons,
+            patternsByStop = patternsByStop,
+            patterns = patterns,
+            routeIsRail = routeIsRail
+        )
+
         val cityBuckets = HashMap<String, MutableList<Int>>()
         for (idx in 0 until stopCount) {
             if (patternsByStop[idx].isEmpty()) continue
@@ -974,7 +1111,8 @@ class TransitRouteEngine(
         maxDistanceMeters: Double,
         maxCount: Int,
         requirePickup: Boolean = false,
-        requireDropOff: Boolean = false
+        requireDropOff: Boolean = false,
+        coverRoutes: Boolean = false
     ): List<NearbyStop> {
         val latIdx = (latitude * 200).toInt()
         val lonIdx = (longitude * 200).toInt()
@@ -1011,7 +1149,42 @@ class TransitRouteEngine(
             }
         }
 
-        return candidates.sortedBy { it.distanceMeters }.take(maxCount)
+        val sortedCandidates = candidates.sortedBy { it.distanceMeters }
+        if (!coverRoutes) return sortedCandidates.take(maxCount)
+        return selectNearbyStopsByRouteCoverage(network, sortedCandidates, maxCount)
+    }
+
+    /**
+     * בוחר תחנות קרובות כך שכל קו שעובר בטווח מיוצג בתחנה הקרובה ביותר שלו,
+     * במקום לקחת את N התחנות הקרובות ביותר (שעלולות לשרת בדיוק את אותם קווים).
+     */
+    private fun selectNearbyStopsByRouteCoverage(
+        network: TransitNetwork,
+        sortedByDistance: List<NearbyStop>,
+        maxCount: Int
+    ): List<NearbyStop> {
+        val coveredRoutes = HashSet<Int>()
+        val picked = ArrayList<NearbyStop>()
+        val skipped = ArrayList<NearbyStop>()
+        for (stop in sortedByDistance) {
+            var addsRoute = false
+            for (pId in network.patternsByStop[stop.stopIdx]) {
+                val rIdx = network.patterns[pId]?.routeIdx ?: continue
+                if (coveredRoutes.add(rIdx)) addsRoute = true
+            }
+            if (addsRoute && picked.size < maxCount) {
+                picked.add(stop)
+            } else {
+                skipped.add(stop)
+            }
+        }
+        var i = 0
+        while (picked.size < MIN_ENDPOINT_CANDIDATES && i < skipped.size) {
+            picked.add(skipped[i])
+            i++
+        }
+        if (picked.size > 1) picked.sortBy { it.distanceMeters }
+        return picked
     }
 
     private fun resolveStopIndices(
@@ -1388,8 +1561,9 @@ class TransitRouteEngine(
                     origin.latitude,
                     origin.longitude,
                     origin.maxWalkMeters,
-                    MAX_ENDPOINT_CANDIDATES,
-                    requirePickup = true
+                    MAX_COVERAGE_ENDPOINT_CANDIDATES,
+                    requirePickup = true,
+                    coverRoutes = true
                 )
                 if (nearbyOrigin.size < 3) {
                     nearbyOrigin = findStopsNearCoordinate(
@@ -1397,8 +1571,9 @@ class TransitRouteEngine(
                         origin.latitude,
                         origin.longitude,
                         maxOf(origin.maxWalkMeters, FALLBACK_ENDPOINT_WALK_METERS),
-                        MAX_ENDPOINT_CANDIDATES,
-                        requirePickup = true
+                        MAX_COVERAGE_ENDPOINT_CANDIDATES,
+                        requirePickup = true,
+                        coverRoutes = true
                     )
                 }
                 if (nearbyOrigin.isEmpty()) {
@@ -1444,6 +1619,38 @@ class TransitRouteEngine(
                 for (idx in originStopIndices) {
                     initialWalks[idx] = null
                 }
+
+                // כמו ביעד: מתחנת מוצא אפשר גם ללכת לתחנה סמוכה שיש בה קו מתאים יותר
+                if (allowWalkingTransfers && !originIsCity && originStopIndices.isNotEmpty()) {
+                    for (originIdx in originStopIndices) {
+                        val oLat = network.stopLats[originIdx]
+                        val oLon = network.stopLons[originIdx]
+                        if (!oLat.isFinite() || !oLon.isFinite()) continue
+                        for (neighbor in network.getTransferNeighbors(originIdx)) {
+                            if (!network.stopHasAnyPickup[neighbor.stopIdx]) continue
+                            if (neighbor.stopIdx in initialWalks) continue
+                            if (blockedTransferCityNorm.isNotEmpty() &&
+                                network.stopCityNorms[neighbor.stopIdx] == blockedTransferCityNorm
+                            ) {
+                                continue
+                            }
+                            val nLat = network.stopLats[neighbor.stopIdx]
+                            val nLon = network.stopLons[neighbor.stopIdx]
+                            initialWalks[neighbor.stopIdx] = InitialWalk(
+                                fromName = network.stopNames[originIdx],
+                                fromLat = oLat,
+                                fromLon = oLon,
+                                toStopId = network.stopIds[neighbor.stopIdx],
+                                toStopName = network.stopNames[neighbor.stopIdx],
+                                toLat = if (nLat.isFinite()) nLat else null,
+                                toLon = if (nLon.isFinite()) nLon else null,
+                                distanceMeters = neighbor.distanceMeters,
+                                walkMinutes = neighbor.walkMinutes,
+                                toStopCode = network.stopCodes[neighbor.stopIdx]
+                            )
+                        }
+                    }
+                }
             }
 
             val destinationTargets = HashMap<Int, FinalWalk?>()
@@ -1453,8 +1660,9 @@ class TransitRouteEngine(
                     destination.latitude,
                     destination.longitude,
                     destination.maxWalkMeters,
-                    MAX_ENDPOINT_CANDIDATES,
-                    requireDropOff = true
+                    MAX_COVERAGE_ENDPOINT_CANDIDATES,
+                    requireDropOff = true,
+                    coverRoutes = true
                 )
                 if (nearbyDest.size < 3) {
                     nearbyDest = findStopsNearCoordinate(
@@ -1462,8 +1670,9 @@ class TransitRouteEngine(
                         destination.latitude,
                         destination.longitude,
                         maxOf(destination.maxWalkMeters, FALLBACK_ENDPOINT_WALK_METERS),
-                        MAX_ENDPOINT_CANDIDATES,
-                        requireDropOff = true
+                        MAX_COVERAGE_ENDPOINT_CANDIDATES,
+                        requireDropOff = true,
+                        coverRoutes = true
                     )
                 }
                 if (nearbyDest.isEmpty()) {
