@@ -38,7 +38,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -79,6 +79,7 @@ import org.json.JSONObject
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private data class PlannerSavedStop(
@@ -848,8 +849,9 @@ fun RoutePlannerScreen(
     var pickingOnMapForField by rememberSaveable { mutableStateOf<String?>(null) }
     var showMapNotInstalledDialog by remember { mutableStateOf(false) }
 
-    var searchCardTopY by remember { mutableIntStateOf(0) }
-    var destSectionOffsetY by remember { mutableIntStateOf(0) }
+    var scrollColumnTopInRoot by remember { mutableFloatStateOf(0f) }
+    var originRowContentY by remember { mutableIntStateOf(0) }
+    var destRowContentY by remember { mutableIntStateOf(0) }
 
     val originFocusRequester = remember { FocusRequester() }
     val destFocusRequester = remember { FocusRequester() }
@@ -927,8 +929,10 @@ fun RoutePlannerScreen(
     fun scrollToDestinationField() {
         scope.launch {
             delay(110)
-            val targetY = (searchCardTopY + destSectionOffsetY - 8).coerceAtLeast(0)
-            scrollState.animateScrollTo(targetY)
+            val targetY = destRowContentY.coerceAtLeast(0)
+            if (targetY > 0) {
+                scrollState.animateScrollTo(targetY.coerceAtMost(scrollState.maxValue))
+            }
         }
     }
 
@@ -1175,7 +1179,7 @@ fun RoutePlannerScreen(
         }
     }
 
-    // חיפוש יעד משולב ומקבילי + גלילה חלקה לשמירת תוצאות היעד גלויות מעל המקלדת
+    // חיפוש יעד משולב ומקבילי
     LaunchedEffect(destinationQuery, activeField, settings.homeCity) {
         if (activeField != "destination") return@LaunchedEffect
         val value = destinationQuery.trim()
@@ -1204,9 +1208,33 @@ fun RoutePlannerScreen(
             destinationAddressResults = addrs
             destCategoryFilter = SearchCategoryFilter.ALL
             searching = false
-            if (stops.isNotEmpty() || addrs.isNotEmpty()) {
-                scrollToDestinationField()
-            }
+        }
+    }
+
+    val isTypingActive = (activeField == "destination" && selectedDestination == null && destinationQuery.isNotEmpty()) ||
+        (activeField == "origin" && selectedOrigin == null && originQuery.isNotEmpty())
+
+    // הצמדת שדה הכתיבה הפעיל לקצה העליון של המסך ברגע שמתחילים להקליד בו
+    LaunchedEffect(
+        isTypingActive,
+        activeField,
+        originQuery,
+        destinationQuery,
+        originStopResults.size,
+        originAddressResults.size,
+        destinationStopResults.size,
+        destinationAddressResults.size
+    ) {
+        if (!isTypingActive) return@LaunchedEffect
+        delay(60)
+        val initialTarget = if (activeField == "origin") originRowContentY else destRowContentY
+        if (initialTarget > 0) {
+            scrollState.animateScrollTo(initialTarget.coerceAtMost(scrollState.maxValue))
+        }
+        delay(220)
+        val settledTarget = if (activeField == "origin") originRowContentY else destRowContentY
+        if (settledTarget > 0 && abs(scrollState.value - settledTarget) > 4) {
+            scrollState.animateScrollTo(settledTarget.coerceAtMost(scrollState.maxValue))
         }
     }
 
@@ -1418,13 +1446,13 @@ fun RoutePlannerScreen(
         }
     }
 
-    val isTypingActive = (activeField == "destination" && selectedDestination == null && destinationQuery.isNotEmpty()) ||
-        (activeField == "origin" && selectedOrigin == null && originQuery.isNotEmpty())
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
+            .onGloballyPositioned { coords ->
+                scrollColumnTopInRoot = coords.positionInRoot().y
+            }
             .verticalScroll(scrollState)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1454,11 +1482,7 @@ fun RoutePlannerScreen(
 
         // כרטיס שדות החיפוש המאוחד
         Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onGloballyPositioned { coords ->
-                    searchCardTopY = coords.positionInParent().y.roundToInt()
-                },
+            modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
@@ -1499,7 +1523,13 @@ fun RoutePlannerScreen(
 
                 // שדה מוצא
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            originRowContentY = (coords.positionInRoot().y - scrollColumnTopInRoot + scrollState.value)
+                                .roundToInt()
+                                .coerceAtLeast(0)
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1662,16 +1692,18 @@ fun RoutePlannerScreen(
                     text = stringResource(R.string.ui_83ab34),
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.5.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onGloballyPositioned { coords ->
-                            destSectionOffsetY = coords.positionInParent().y.roundToInt()
-                        }
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 // שדה יעד
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            destRowContentY = (coords.positionInRoot().y - scrollColumnTopInRoot + scrollState.value)
+                                .roundToInt()
+                                .coerceAtLeast(0)
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -2304,7 +2336,7 @@ fun RoutePlannerScreen(
         }
 
         if (isTypingActive) {
-            Spacer(modifier = Modifier.height(220.dp))
+            Spacer(modifier = Modifier.height(500.dp))
         }
     }
 }
