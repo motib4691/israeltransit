@@ -171,10 +171,6 @@ class TransitScheduleRepository(
         return result
     }
 
-    private fun toServiceDaySeconds(rawSeconds: Int): Int {
-        return if (rawSeconds in 0 until 14400) rawSeconds + 86400 else rawSeconds
-    }
-
     fun currentServiceDate(now: LocalDateTime = nowIsrael()): LocalDate {
         return if (now.hour < 4) now.toLocalDate().minusDays(1) else now.toLocalDate()
     }
@@ -498,10 +494,8 @@ class TransitScheduleRepository(
             val effectiveServiceDate = TransitV6Codec.resolveEffectiveDate(db, serviceDate, bounds)
             val activeToday = TransitV6Codec.loadActiveServiceIndices(db, effectiveServiceDate)
 
-            val activeTomorrow = if (now.hour >= 4) {
-                val effectiveNextDate = TransitV6Codec.resolveEffectiveDate(db, nextDate, bounds)
-                TransitV6Codec.loadActiveServiceIndices(db, effectiveNextDate)
-            } else emptySet()
+            val effectiveNextDate = TransitV6Codec.resolveEffectiveDate(db, nextDate, bounds)
+            val activeTomorrow = TransitV6Codec.loadActiveServiceIndices(db, effectiveNextDate)
 
             for (hit in hits) {
                 val sched = hit.schedule
@@ -509,7 +503,7 @@ class TransitScheduleRepository(
                 for (tripIdx in 0 until safeTripCount) {
                     val sIdx = sched.serviceIndices[tripIdx]
                     val inToday = sIdx in activeToday
-                    val inTomorrow = now.hour >= 4 && sIdx in activeTomorrow
+                    val inTomorrow = sIdx in activeTomorrow
                     if (!inToday && !inTomorrow) continue
 
                     val profile = profiles[sched.profileIds[tripIdx]] ?: continue
@@ -517,9 +511,8 @@ class TransitScheduleRepository(
 
                     val rawDepSec = sched.startSecs[tripIdx] + profile.depOffsets[hit.stopSeqZeroBased]
 
-                    if (inToday) {
-                        val effectiveSec = toServiceDaySeconds(rawDepSec)
-                        val depAt = serviceDate.atStartOfDay().plusSeconds(effectiveSec.toLong())
+                    if (inToday && rawDepSec >= 14400) {
+                        val depAt = serviceDate.atStartOfDay().plusSeconds(rawDepSec.toLong())
                         activeRoutes.add(hit.routeId)
                         if (hit.pickupAllowed) {
                             pickupActiveRoutes.add(hit.routeId)
@@ -583,13 +576,19 @@ class TransitScheduleRepository(
         routeIds: List<String>,
         effectiveDate: LocalDate,
         displayDate: LocalDate,
-        referenceStopId: String?
+        referenceStopId: String?,
+        nextEffectiveDate: LocalDate? = null
     ): List<Departure> {
         val cleanIds = routeIds.filter { it.isNotBlank() }.distinct()
         if (cleanIds.isEmpty()) return emptyList()
 
         val activeServices = TransitV6Codec.loadActiveServiceIndices(db, effectiveDate)
-        if (activeServices.isEmpty()) return emptyList()
+        val activeNextDayServices = if (nextEffectiveDate != null) {
+            TransitV6Codec.loadActiveServiceIndices(db, nextEffectiveDate)
+        } else {
+            emptySet()
+        }
+        if (activeServices.isEmpty() && activeNextDayServices.isEmpty()) return emptyList()
 
         val hasFlags = hasPatternStopFlagsColumn(db)
         val flagsSql = if (hasFlags) "COALESCE(rps.flags, 3)" else "3"
@@ -690,26 +689,47 @@ class TransitScheduleRepository(
             val sched = pData.schedule
             val safeTripCount = minOf(pData.tripCount, sched.startSecs.size)
             for (tripIdx in 0 until safeTripCount) {
-                if (sched.serviceIndices[tripIdx] !in activeServices) continue
+                val sIdx = sched.serviceIndices[tripIdx]
+                val inCurrentDay = sIdx in activeServices
+                val inNextDay = sIdx in activeNextDayServices
+                if (!inCurrentDay && !inNextDay) continue
+
                 val profile = profiles[sched.profileIds[tripIdx]] ?: continue
                 if (pData.stopSeqZeroBased >= profile.depOffsets.size) continue
 
                 val startSec = sched.startSecs[tripIdx]
                 val rawDepSec = startSec + profile.depOffsets[pData.stopSeqZeroBased]
-                val arrSec = startSec + profile.arrOffsets[pData.stopSeqZeroBased]
-                val serviceDepSec = toServiceDaySeconds(rawDepSec)
-                val hIdx = sched.headsignIndices[tripIdx]
-                neededHeadsigns.add(hIdx)
+                val rawArrSec = startSec + profile.arrOffsets[pData.stopSeqZeroBased]
 
-                pending.add(
-                    PendingRouteDep(
-                        pData = pData,
-                        tripIdx = tripIdx,
-                        headsignIdx = hIdx,
-                        serviceDepSec = serviceDepSec,
-                        arrSec = arrSec
+                if (inCurrentDay && rawDepSec >= 14400) {
+                    val hIdx = sched.headsignIndices[tripIdx]
+                    neededHeadsigns.add(hIdx)
+
+                    pending.add(
+                        PendingRouteDep(
+                            pData = pData,
+                            tripIdx = tripIdx,
+                            headsignIdx = hIdx,
+                            serviceDepSec = rawDepSec,
+                            arrSec = rawArrSec
+                        )
                     )
-                )
+                }
+
+                if (inNextDay && rawDepSec in 0 until 14400) {
+                    val hIdx = sched.headsignIndices[tripIdx]
+                    neededHeadsigns.add(hIdx)
+
+                    pending.add(
+                        PendingRouteDep(
+                            pData = pData,
+                            tripIdx = tripIdx,
+                            headsignIdx = hIdx,
+                            serviceDepSec = rawDepSec + 86400,
+                            arrSec = rawArrSec + 86400
+                        )
+                    )
+                }
             }
         }
 
@@ -817,7 +837,17 @@ class TransitScheduleRepository(
                     ?: candidateDate
             }
 
-            val deps = queryRoutesDeparturesForDate(db, cleanIds, effectiveDate, effectiveDate, referenceStopId)
+            val nextCandidateDate = effectiveDate.plusDays(1)
+            val nextEffectiveDate = if (isDatabaseValidOnDate(db, nextCandidateDate)) {
+                nextCandidateDate
+            } else {
+                TransitV6Codec.resolveEffectiveDate(db, nextCandidateDate, bounds)
+                    .takeIf { isDatabaseValidOnDate(db, it) }
+                    ?: findFallbackDateForDayOfWeek(db, cleanIds, nextCandidateDate.dayOfWeek)
+                    ?: nextCandidateDate
+            }
+
+            val deps = queryRoutesDeparturesForDate(db, cleanIds, effectiveDate, effectiveDate, referenceStopId, nextEffectiveDate)
             deps.mapIndexed { idx, dep ->
                 dep.copy(
                     isLastFridayTrip = (dayOfWeek == DayOfWeek.FRIDAY && idx == deps.lastIndex),
@@ -859,13 +889,15 @@ class TransitScheduleRepository(
             val serviceToday = currentServiceDate(now)
             val bounds = TransitV6Codec.queryDateBounds(db)
             val effectiveToday = TransitV6Codec.resolveEffectiveDate(db, serviceToday, bounds)
+            val effectiveNextToday = TransitV6Codec.resolveEffectiveDate(db, serviceToday.plusDays(1), bounds)
 
             val todayDeps = queryRoutesDeparturesForDate(
                 db = db,
                 routeIds = cleanIds,
                 effectiveDate = effectiveToday,
                 displayDate = serviceToday,
-                referenceStopId = stopId
+                referenceStopId = stopId,
+                nextEffectiveDate = effectiveNextToday
             )
 
             val activeToday = todayDeps.isNotEmpty()
@@ -887,12 +919,14 @@ class TransitScheduleRepository(
             for (offset in 1L..7L) {
                 val futureDate = serviceToday.plusDays(offset)
                 val effectiveFuture = TransitV6Codec.resolveEffectiveDate(db, futureDate, bounds)
+                val effectiveNextFuture = TransitV6Codec.resolveEffectiveDate(db, futureDate.plusDays(1), bounds)
                 val futureDeps = queryRoutesDeparturesForDate(
                     db = db,
                     routeIds = cleanIds,
                     effectiveDate = effectiveFuture,
                     displayDate = futureDate,
-                    referenceStopId = stopId
+                    referenceStopId = stopId,
+                    nextEffectiveDate = effectiveNextFuture
                 )
 
                 val firstFuture = futureDeps.firstOrNull()
