@@ -40,6 +40,7 @@ import il.co.israeltransit.offline.database.TransitDatabase
 import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.maps.OfflineMapScreen
 import il.co.israeltransit.offline.routing.FareCalculator
+import il.co.israeltransit.offline.ui.components.AnimatedSplashScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -357,7 +358,10 @@ fun TransitApp(
         navigateBack()
     }
 
-   // בדיקת פקיעת תוקף מאגר הנתונים והתראת החלפת שעון קיץ / חורף ברקע
+    // ניהול מצב טעינת האפליקציה והצגת מסך הפתיחה המונפש
+    var isAppReady by rememberSaveable { mutableStateOf(false) }
+
+    // בדיקת פקיעת תוקף מאגר הנתונים והתראת החלפת שעון קיץ / חורף ברקע
     var expiredAlert by remember { mutableStateOf<DataExpiredAlert?>(null) }
     var clockAlert by remember { mutableStateOf<ClockChangeAlert?>(null) }
     var startupAlertsChecked by rememberSaveable { mutableStateOf(false) }
@@ -365,11 +369,13 @@ fun TransitApp(
         if (!startupAlertsChecked) {
             startupAlertsChecked = true
             val (maxDateInt, lastUpdateMillis) = withContext(Dispatchers.IO) {
+                FareCalculator.ensureLoaded(database)
                 database.getMaxServiceDateInt() to database.getLastUpdateDate()
             }
             expiredAlert = settings.checkDatabaseExpiredAlert(maxDateInt)
             clockAlert = settings.checkClockChangeAlert(lastUpdateMillis)
         }
+        isAppReady = true
     }
 
     val currentDensity = LocalDensity.current
@@ -393,254 +399,264 @@ fun TransitApp(
         LocalConfiguration provides localizedContext.resources.configuration
     ) {
         MaterialTheme(colorScheme = colorScheme) {
-            val activeExpiredAlert = expiredAlert
-            if (activeExpiredAlert != null && currentScreen != AppScreen.UpdateData) {
-                AlertDialog(
-                    onDismissRequest = { expiredAlert = null },
-                    title = {
-                        Text(
-                            text = stringResource(R.string.db_expired_title),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = stringResource(R.string.db_expired_message, activeExpiredAlert.formattedEndDate),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                expiredAlert = null
-                                navigateTo(AppScreen.UpdateData)
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Text(stringResource(R.string.ui_089fec))
-                        }
-                    },
-                    dismissButton = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
+            if (isAppReady) {
+                val activeExpiredAlert = expiredAlert
+                if (activeExpiredAlert != null && currentScreen != AppScreen.UpdateData) {
+                    AlertDialog(
+                        onDismissRequest = { expiredAlert = null },
+                        title = {
+                            Text(
+                                text = stringResource(R.string.db_expired_title),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.db_expired_message, activeExpiredAlert.formattedEndDate),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        confirmButton = {
+                            Button(
                                 onClick = {
-                                    settings.dismissDatabaseExpiredAlert(activeExpiredAlert.endDateInt)
                                     expiredAlert = null
+                                    navigateTo(AppScreen.UpdateData)
+                                },
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Text(stringResource(R.string.ui_089fec))
+                            }
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        settings.dismissDatabaseExpiredAlert(activeExpiredAlert.endDateInt)
+                                        expiredAlert = null
+                                    }
+                                ) {
+                                    Text(stringResource(R.string.ui_d54503))
                                 }
-                            ) {
-                                Text(stringResource(R.string.ui_d54503))
-                            }
-                            TextButton(
-                                onClick = { expiredAlert = null }
-                            ) {
-                                Text(stringResource(R.string.ui_602b2e))
+                                TextButton(
+                                    onClick = { expiredAlert = null }
+                                ) {
+                                    Text(stringResource(R.string.ui_602b2e))
+                                }
                             }
                         }
-                    }
-                )
-            } else if (clockAlert != null && currentScreen != AppScreen.UpdateData) {
-                val alert = clockAlert!!
-                AlertDialog(
-                    onDismissRequest = { clockAlert = null },
-                    title = {
-                        Text(
-                            text = alert.title,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = alert.message,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                clockAlert = null
-                                navigateTo(AppScreen.UpdateData)
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Text(stringResource(R.string.ui_089fec))
-                        }
-                    },
-                    dismissButton = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
+                    )
+                } else if (clockAlert != null && currentScreen != AppScreen.UpdateData) {
+                    val alert = clockAlert!!
+                    AlertDialog(
+                        onDismissRequest = { clockAlert = null },
+                        title = {
+                            Text(
+                                text = alert.title,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = alert.message,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        confirmButton = {
+                            Button(
                                 onClick = {
-                                    settings.dismissedClockChangeId = alert.transitionId
                                     clockAlert = null
-                                }
+                                    navigateTo(AppScreen.UpdateData)
+                                },
+                                shape = RoundedCornerShape(20.dp)
                             ) {
-                                Text(stringResource(R.string.ui_d54503))
+                                Text(stringResource(R.string.ui_089fec))
                             }
-                            TextButton(
-                                onClick = { clockAlert = null }
-                            ) {
-                                Text(stringResource(R.string.ui_602b2e))
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        settings.dismissedClockChangeId = alert.transitionId
+                                        clockAlert = null
+                                    }
+                                ) {
+                                    Text(stringResource(R.string.ui_d54503))
+                                }
+                                TextButton(
+                                    onClick = { clockAlert = null }
+                                ) {
+                                    Text(stringResource(R.string.ui_602b2e))
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
             }
 
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
-            ) {
-                val currentKey = screenStateKey(backStack.lastIndex.coerceAtLeast(0), currentScreen)
-                stateHolder.SaveableStateProvider(currentKey) {
-                    when (val screen = currentScreen) {
-                        is AppScreen.Home -> HomeScreen(onNavigate = { navigateTo(it) })
+            Box(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    val currentKey = screenStateKey(backStack.lastIndex.coerceAtLeast(0), currentScreen)
+                    stateHolder.SaveableStateProvider(currentKey) {
+                        when (val screen = currentScreen) {
+                            is AppScreen.Home -> HomeScreen(onNavigate = { navigateTo(it) })
 
-                        is AppScreen.StopSearch -> StopSearchScreen(
-                            initialStop = screen.initialStop,
-                            onBack = { navigateHome() },
-                            onNavigateToLine = { routeId, lineNumber ->
-                                navigateTo(
-                                    AppScreen.LineSearch(
-                                        initialLineNumber = lineNumber,
-                                        initialRouteId = routeId
+                            is AppScreen.StopSearch -> StopSearchScreen(
+                                initialStop = screen.initialStop,
+                                onBack = { navigateHome() },
+                                onNavigateToLine = { routeId, lineNumber ->
+                                    navigateTo(
+                                        AppScreen.LineSearch(
+                                            initialLineNumber = lineNumber,
+                                            initialRouteId = routeId
+                                        )
                                     )
-                                )
-                            },
-                            onPlanRouteFrom = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = stop,
-                                        initialDestination = null,
-                                        focusDestination = true
+                                },
+                                onPlanRouteFrom = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = stop,
+                                            initialDestination = null,
+                                            focusDestination = true
+                                        )
                                     )
-                                )
-                            },
-                            onPlanRouteTo = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = null,
-                                        initialDestination = stop,
-                                        focusDestination = false
+                                },
+                                onPlanRouteTo = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = null,
+                                            initialDestination = stop,
+                                            focusDestination = false
+                                        )
                                     )
-                                )
-                            }
-                        )
+                                }
+                            )
 
-                        is AppScreen.LineSearch -> LineSearchScreen(
-                            initialLine = screen.initialLineNumber,
-                            initialRouteId = screen.initialRouteId,
-                            onBack = { navigateHome() },
-                            onNavigateToStop = { stop ->
-                                navigateTo(AppScreen.StopSearch(initialStop = stop))
-                            },
-                            onPlanRouteFrom = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = stop,
-                                        initialDestination = null,
-                                        focusDestination = true
+                            is AppScreen.LineSearch -> LineSearchScreen(
+                                initialLine = screen.initialLineNumber,
+                                initialRouteId = screen.initialRouteId,
+                                onBack = { navigateHome() },
+                                onNavigateToStop = { stop ->
+                                    navigateTo(AppScreen.StopSearch(initialStop = stop))
+                                },
+                                onPlanRouteFrom = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = stop,
+                                            initialDestination = null,
+                                            focusDestination = true
+                                        )
                                     )
-                                )
-                            },
-                            onPlanRouteTo = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = null,
-                                        initialDestination = stop,
-                                        focusDestination = false
+                                },
+                                onPlanRouteTo = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = null,
+                                            initialDestination = stop,
+                                            focusDestination = false
+                                        )
                                     )
-                                )
-                            }
-                        )
+                                }
+                            )
 
-                        is AppScreen.RoutePlanner -> RoutePlannerScreen(
-                            onBack = { navigateHome() },
-                            initialOrigin = screen.initialOrigin,
-                            initialDestination = screen.initialDestination,
-                            focusDestinationInitially = screen.focusDestination,
-                            onNavigateToLine = { routeId, lineNumber ->
-                                navigateTo(
-                                    AppScreen.LineSearch(
-                                        initialLineNumber = lineNumber,
-                                        initialRouteId = routeId
+                            is AppScreen.RoutePlanner -> RoutePlannerScreen(
+                                onBack = { navigateHome() },
+                                initialOrigin = screen.initialOrigin,
+                                initialDestination = screen.initialDestination,
+                                focusDestinationInitially = screen.focusDestination,
+                                onNavigateToLine = { routeId, lineNumber ->
+                                    navigateTo(
+                                        AppScreen.LineSearch(
+                                            initialLineNumber = lineNumber,
+                                            initialRouteId = routeId
+                                        )
                                     )
-                                )
-                            }
-                        )
+                                }
+                            )
 
-                        is AppScreen.SavedStops -> SavedStopsScreen(
-                            onBack = { navigateHome() },
-                            onPlanRouteFrom = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = stop,
-                                        initialDestination = null,
-                                        focusDestination = true
+                            is AppScreen.SavedStops -> SavedStopsScreen(
+                                onBack = { navigateHome() },
+                                onPlanRouteFrom = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = stop,
+                                            initialDestination = null,
+                                            focusDestination = true
+                                        )
                                     )
-                                )
-                            },
-                            onPlanRouteTo = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = null,
-                                        initialDestination = stop,
-                                        focusDestination = false
+                                },
+                                onPlanRouteTo = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = null,
+                                            initialDestination = stop,
+                                            focusDestination = false
+                                        )
                                     )
-                                )
-                            }
-                        )
+                                }
+                            )
 
-                        is AppScreen.OfflineMap -> OfflineMapScreen(
-                            onBack = { navigateHome() },
-                            onOpenStopDetails = { stop ->
-                                navigateTo(AppScreen.StopSearch(initialStop = stop))
-                            },
-                            onPlanRouteFrom = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = stop,
-                                        initialDestination = null,
-                                        focusDestination = true
+                            is AppScreen.OfflineMap -> OfflineMapScreen(
+                                onBack = { navigateHome() },
+                                onOpenStopDetails = { stop ->
+                                    navigateTo(AppScreen.StopSearch(initialStop = stop))
+                                },
+                                onPlanRouteFrom = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = stop,
+                                            initialDestination = null,
+                                            focusDestination = true
+                                        )
                                     )
-                                )
-                            },
-                            onPlanRouteTo = { stop ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = null,
-                                        initialDestination = stop,
-                                        focusDestination = false
+                                },
+                                onPlanRouteTo = { stop ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = null,
+                                            initialDestination = stop,
+                                            focusDestination = false
+                                        )
                                     )
-                                )
-                            },
-                            onPlanRouteWithEndpoints = { origin, destination ->
-                                navigateTo(
-                                    AppScreen.RoutePlanner(
-                                        initialOrigin = origin,
-                                        initialDestination = destination,
-                                        focusDestination = false
+                                },
+                                onPlanRouteWithEndpoints = { origin, destination ->
+                                    navigateTo(
+                                        AppScreen.RoutePlanner(
+                                            initialOrigin = origin,
+                                            initialDestination = destination,
+                                            focusDestination = false
+                                        )
                                     )
-                                )
-                            }
-                        )
+                                }
+                            )
 
-                        is AppScreen.UpdateData -> UpdateDataScreen(
-                            onBack = { navigateHome() },
-                            incomingImportUri = activeImportUri,
-                            incomingImportName = activeImportName,
-                            onClearIncomingImport = {
-                                activeImportUri = null
-                                activeImportName = null
-                            }
-                        )
+                            is AppScreen.UpdateData -> UpdateDataScreen(
+                                onBack = { navigateHome() },
+                                incomingImportUri = activeImportUri,
+                                incomingImportName = activeImportName,
+                                onClearIncomingImport = {
+                                    activeImportUri = null
+                                    activeImportName = null
+                                }
+                            )
 
-                        is AppScreen.Settings -> SettingsScreen(
-                            onBack = { navigateHome() },
-                            onSettingsChanged = { settingsVersion++ }
-                        )
+                            is AppScreen.Settings -> SettingsScreen(
+                                onBack = { navigateHome() },
+                                onSettingsChanged = { settingsVersion++ }
+                            )
+                        }
                     }
                 }
+
+                // מסך פתיחה מונפש שנסגר מיד כשהאפליקציה מוכנה
+                AnimatedSplashScreen(
+                    isAppReady = isAppReady,
+                    durationMillis = 2200
+                )
             }
         }
     }
