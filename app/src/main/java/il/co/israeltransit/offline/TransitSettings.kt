@@ -195,7 +195,7 @@ class TransitSettings(context: Context) {
         private const val KEY_DISMISSED_EXPIRED_UNTIL_EPOCH_DAY = "dismissed_expired_until_epoch_day"
 
         const val DEFAULT_MAX_TRANSFERS = 3
-        const val DEFAULT_MIN_TRANSFER_MINUTES = 2
+        const val DEFAULT_MIN_TRANSFER_MINUTES = 4
         const val DEFAULT_MAX_TRANSFER_WAIT_MINUTES = 0
         const val DEFAULT_ALLOW_WALKING_TRANSFERS = true
 
