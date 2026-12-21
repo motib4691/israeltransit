@@ -1,0 +1,201 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+
+    <!-- קבוצה פנימית ב-86% כדי לשמור מרווח נקי מהמסגרת -->
+    <group
+        android:name="inner_content"
+        android:pivotX="50"
+        android:pivotY="50"
+        android:scaleX="0.86"
+        android:scaleY="0.86">
+
+        <!-- שמאל למעלה (כחול): התפצלות T -->
+        <path
+            android:name="path_top_left_t"
+            android:pathData="M46,13 L27,13 Q23,13 23,17 L23,25 Q23,29 18,29 L14,29"
+            android:strokeColor="#19A7FF"
+            android:strokeWidth="3.6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:trimPathEnd="0" />
+
+        <!-- שמאל למעלה (כחול): קו צד -->
+        <path
+            android:name="path_top_left_edge"
+            android:pathData="M11,24 Q9,30 9,38"
+            android:strokeColor="#19A7FF"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round"
+            android:trimPathEnd="0" />
+
+        <!-- ימין למעלה (ירוק) -->
+        <path
+            android:name="path_top_right"
+            android:pathData="M50,24 L50,17 Q50,13 55,13 L72,13"
+            android:strokeColor="#42D64A"
+            android:strokeWidth="3.6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:trimPathEnd="0" />
+
+        <path
+            android:name="path_top_right_curve"
+            android:pathData="M74,29 L85,29 Q90,29 90,35 L90,42 Q90,46 83,46 L72,46"
+            android:strokeColor="#42D64A"
+            android:strokeWidth="3.4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:trimPathEnd="0" />
+
+        <!-- שמאל למטה (ירוק): לולאה עוטפת -->
+        <path
+            android:name="path_bottom_left_loop"
+            android:pathData="M29,68 Q29,64 22,64 L14,64 Q9,64 9,70 L9,85 Q9,90 15,90 L27,90 Q32,90 32,84 L32,76"
+            android:strokeColor="#42D64A"
+            android:strokeWidth="3.6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:trimPathEnd="0" />
+
+        <path
+            android:name="path_bottom_left_branch"
+            android:pathData="M32,76 L37,76 Q42,76 42,82 L42,89"
+            android:strokeColor="#42D64A"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:trimPathEnd="0" />
+
+        <!-- ימין למטה (כתום): מסגרת רכבת -->
+        <path
+            android:name="path_bottom_right_orange"
+            android:pathData="M56,53 L69,53 Q88,53 88,72 L88,84 Q88,90 82,90 L56,90 Q50,90 50,84 L50,60"
+            android:strokeColor="#FF9800"
+            android:strokeWidth="3.6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:trimPathEnd="0" />
+
+        <!-- סמל Wi-Fi אופליין -->
+        <group
+            android:name="wifi_group"
+            android:pivotX="50"
+            android:pivotY="58"
+            android:scaleX="0"
+            android:scaleY="0">
+            <path
+                android:pathData="M39,49 A14,14 0 0,1 61,49"
+                android:strokeColor="#19A7FF"
+                android:strokeWidth="4.4"
+                android:strokeLineCap="round" />
+            <path
+                android:pathData="M32,43 A23,23 0 0,1 68,43"
+                android:strokeColor="#19A7FF"
+                android:strokeWidth="4.4"
+                android:strokeLineCap="round" />
+            <path
+                android:pathData="M25,37 A32,32 0 0,1 75,37"
+                android:strokeColor="#19A7FF"
+                android:strokeWidth="4.4"
+                android:strokeLineCap="round" />
+            <path
+                android:pathData="M50,53.5 A4.5,4.5 0 1,1 49.9,53.5 Z"
+                android:fillColor="#19A7FF" />
+            <!-- קו אלכסוני חוסם -->
+            <path
+                android:pathData="M32,64 L72,25"
+                android:strokeColor="#061325"
+                android:strokeWidth="6.8"
+                android:strokeLineCap="round" />
+            <path
+                android:pathData="M32,64 L72,25"
+                android:strokeColor="#29B6F6"
+                android:strokeWidth="3.6"
+                android:strokeLineCap="round" />
+        </group>
+
+        <!-- אוטובוס (שמאל) -->
+        <group
+            android:name="bus_group"
+            android:pivotX="19"
+            android:pivotY="51"
+            android:scaleX="0"
+            android:scaleY="0">
+            <path
+                android:pathData="M13,42.5 H25 A3,3 0 0,1 28,45.5 V56.5 A3,3 0 0,1 25,59.5 H13 A3,3 0 0,1 10,56.5 V45.5 A3,3 0 0,1 13,42.5 Z"
+                android:fillColor="#00D2FF" />
+            <path
+                android:pathData="M12.5,45.5 H25.5 V52.5 H12.5 Z"
+                android:fillColor="#061325" />
+            <path
+                android:pathData="M14.5,55.5 A1.6,1.6 0 1,1 14.4,55.5 Z M23.5,55.5 A1.6,1.6 0 1,1 23.4,55.5 Z"
+                android:fillColor="#061325" />
+        </group>
+
+        <!-- רכבת (ימין למטה) -->
+        <group
+            android:name="train_group"
+            android:pivotX="70"
+            android:pivotY="70"
+            android:scaleX="0"
+            android:scaleY="0">
+            <path
+                android:pathData="M65,80 L61,86 M75,80 L79,86 M63,83 H77"
+                android:strokeColor="#FFA726"
+                android:strokeWidth="1.8"
+                android:strokeLineCap="round" />
+            <path
+                android:pathData="M65.5,61 H74.5 A3.5,3.5 0 0,1 78,64.5 V75.5 A3.5,3.5 0 0,1 74.5,79 H65.5 A3.5,3.5 0 0,1 62,75.5 V64.5 A3.5,3.5 0 0,1 65.5,61 Z"
+                android:fillColor="#FFA726" />
+            <path
+                android:pathData="M64.2,64.5 H75.8 V70.5 H64.2 Z"
+                android:fillColor="#061325" />
+            <path
+                android:pathData="M66,74.5 A1.5,1.5 0 1,1 65.9,74.5 Z M74,74.5 A1.5,1.5 0 1,1 73.9,74.5 Z"
+                android:fillColor="#061325" />
+        </group>
+
+        <!-- סיכות מיקום -->
+        <group
+            android:name="pins_group"
+            android:pivotX="50"
+            android:pivotY="40"
+            android:scaleX="0"
+            android:scaleY="0">
+            <!-- שמאל למעלה (כחול) -->
+            <path
+                android:pathData="M17,24.8 C11,17.6 11.5,10.5 17,10.5 C22.5,10.5 23,17.6 17,24.8 Z"
+                android:fillColor="#19A7FF" />
+            <path
+                android:pathData="M17,13.5 A2.2,2.2 0 1,1 16.9,13.5 Z"
+                android:fillColor="#061325" />
+            <!-- ימין למעלה (כתום) -->
+            <path
+                android:pathData="M82,24.8 C76,17.6 76.5,10.5 82,10.5 C87.5,10.5 88,17.6 82,24.8 Z"
+                android:fillColor="#FF9800" />
+            <path
+                android:pathData="M82,13.5 A2.2,2.2 0 1,1 81.9,13.5 Z"
+                android:fillColor="#061325" />
+            <!-- שמאל למטה (כתום) -->
+            <path
+                android:pathData="M20,84.8 C14,77.6 14.5,70.5 20,70.5 C25.5,70.5 26,77.6 20,84.8 Z"
+                android:fillColor="#FF9800" />
+            <path
+                android:pathData="M20,73.5 A2.2,2.2 0 1,1 19.9,73.5 Z"
+                android:fillColor="#061325" />
+        </group>
+    </group>
+
+    <!-- מסגרת חיצונית מעוגלת -->
+    <path
+        android:name="outer_frame"
+        android:pathData="M24,2.5 H76 A21.5,21.5 0 0,1 97.5,24 V76 A21.5,21.5 0 0,1 76,97.5 H24 A21.5,21.5 0 0,1 2.5,76 V24 A21.5,21.5 0 0,1 24,2.5 Z"
+        android:strokeColor="#00D2FF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:trimPathEnd="0" />
+</vector>
