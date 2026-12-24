@@ -311,6 +311,8 @@
     <string name="stop_platform_label">רציף %1$s</string>
     <string name="stop_platform_label_code">רציף (%1$s)</string>
     <string name="stop_details_invalid_stop_id">מספר התחנה אינו תקין</string>
+    <string name="stop_kind_rail_label">תחנת רכבת</string>
+    <string name="stop_kind_light_rail_label">תחנת רכבת קלה</string>
 
     <!-- התחנות שלי -->
     <string name="ui_78f784">שמור תחנות חשובות עם שם אישי כדי למצוא אותן ולתכנן אליהן מסלולים במהירות.</string>
