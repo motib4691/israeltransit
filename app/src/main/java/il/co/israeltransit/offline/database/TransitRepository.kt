@@ -72,7 +72,8 @@ class TransitRepository(
         val longitude: Double?,
         val stopCode: String = stopId,
         val customName: String? = null,
-        val transportKind: StopTransportKind = StopTransportKind.BUS
+        val transportKind: StopTransportKind = StopTransportKind.BUS,
+        val city: String = ""
     )
 
     data class DualStopGroup(
@@ -196,7 +197,8 @@ class TransitRepository(
             longitude = longitude,
             stopCode = stopCode,
             customName = customName,
-            transportKind = transportKind
+            transportKind = transportKind,
+            city = city
         )
     }
 
