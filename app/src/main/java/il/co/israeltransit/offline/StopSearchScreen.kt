@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -71,6 +72,56 @@ import kotlin.math.roundToInt
 private enum class StopFilterMode {
     NOW,
     CUSTOM
+}
+
+private fun buildStopNameWithCity(
+    name: String,
+    city: String,
+    cityColor: Color
+): AnnotatedString {
+    return buildAnnotatedString {
+        append(name)
+        if (city.isNotBlank()) {
+            append(" ")
+            withStyle(
+                SpanStyle(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = cityColor
+                )
+            ) {
+                append("($city)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StopKindChip(kind: TransitRepository.StopTransportKind) {
+    val labelRes = when (kind) {
+        TransitRepository.StopTransportKind.RAIL -> R.string.planner_filter_rail
+        TransitRepository.StopTransportKind.LIGHT_RAIL -> R.string.planner_filter_light_rail
+        TransitRepository.StopTransportKind.BUS -> return
+    }
+    val tint = if (kind == TransitRepository.StopTransportKind.RAIL) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.secondary
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = tint.copy(alpha = 0.12f)
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
 }
 
 private fun loadStopCoordinatesById(database: TransitDatabase, stopId: String): Pair<Double, Double>? {
@@ -354,15 +405,33 @@ fun StopSearchScreen(
         val stop = selectedStop
         if (stop != null) {
             scrollState.scrollTo(0)
-            if (stop.latitude == null || stop.longitude == null) {
-                val coords = withContext(Dispatchers.IO) {
+            val resolvedFromDb = withContext(Dispatchers.IO) {
+                repository.getStopById(stop.stopId, savedRefs)
+            }
+            val coords = if (stop.latitude == null || stop.longitude == null) {
+                resolvedFromDb?.let {
+                    if (it.latitude != null && it.longitude != null) it.latitude to it.longitude else null
+                } ?: withContext(Dispatchers.IO) {
                     loadStopCoordinatesById(database, stop.stopId)
                 }
-                if (coords != null && selectedStop?.stopId == stop.stopId) {
-                    selectedStop = stop.copy(latitude = coords.first, longitude = coords.second)
+            } else null
+            val resolvedCity = stop.city.ifBlank { resolvedFromDb?.city.orEmpty() }
+            val resolvedKind = resolvedFromDb?.transportKind ?: stop.transportKind
+            val updatedStop = if (coords != null || resolvedKind != stop.transportKind || resolvedCity != stop.city) {
+                stop.copy(
+                    latitude = stop.latitude ?: coords?.first,
+                    longitude = stop.longitude ?: coords?.second,
+                    transportKind = resolvedKind,
+                    city = resolvedCity
+                ).also {
+                    if (selectedStop?.stopId == stop.stopId) {
+                        selectedStop = it
+                    }
                 }
+            } else {
+                stop
             }
-            oppositeStop = withContext(Dispatchers.IO) { repository.findOppositeStop(stop) }
+            oppositeStop = withContext(Dispatchers.IO) { repository.findOppositeStop(updatedStop) }
             stopCity = withContext(Dispatchers.IO) { repository.getStopCity(stop.stopId) }
             platforms = withContext(Dispatchers.IO) { repository.getPlatformsForStop(stop.stopId) }
         } else {
@@ -592,6 +661,8 @@ fun StopSearchScreen(
                     }
                 }
 
+                val subtleCityColor = MaterialTheme.colorScheme.onSurfaceVariant
+
                 groupedResults.forEach { group ->
                     Card(
                         modifier = Modifier
@@ -618,9 +689,30 @@ fun StopSearchScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     if (group.customName != null) {
                                         Text("⭐ ${group.customName}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
-                                        Text(group.baseName, fontSize = 12.sp)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = buildStopNameWithCity(group.baseName, group.stop1.city, subtleCityColor),
+                                                fontSize = 12.sp
+                                            )
+                                            StopKindChip(group.stop1.transportKind)
+                                        }
                                     } else {
-                                        Text(group.baseName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = buildStopNameWithCity(group.baseName, group.stop1.city, subtleCityColor),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp
+                                            )
+                                            StopKindChip(group.stop1.transportKind)
+                                        }
                                     }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(stringResource(R.string.ui_5d32ff, group.stop1.stopCode), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
@@ -643,7 +735,18 @@ fun StopSearchScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(group.stop2.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = buildStopNameWithCity(group.stop2.name, group.stop2.city, subtleCityColor),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp
+                                            )
+                                            StopKindChip(group.stop2.transportKind)
+                                        }
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(stringResource(R.string.ui_5d32ff, group.stop2.stopCode), color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp)
                                     }
@@ -660,6 +763,13 @@ fun StopSearchScreen(
             } else {
                 val stop = selectedStop!!
                 val activePlatform = platforms.firstOrNull { it.stopId == selectedPlatformId }
+                val stopKindLabel = when (stop.transportKind) {
+                    TransitRepository.StopTransportKind.RAIL -> stringResource(R.string.stop_kind_rail_label)
+                    TransitRepository.StopTransportKind.LIGHT_RAIL -> stringResource(R.string.stop_kind_light_rail_label)
+                    TransitRepository.StopTransportKind.BUS -> ""
+                }
+                val displayCity = stopCity.ifBlank { stop.city }
+                val subtleTitleMetaColor = MaterialTheme.colorScheme.onSurfaceVariant
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -672,7 +782,37 @@ fun StopSearchScreen(
                     elevation = CardDefaults.cardElevation(2.dp)
                 ) {
                     Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stop.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = buildAnnotatedString {
+                                append(stop.name)
+                                if (stopKindLabel.isNotBlank()) {
+                                    append(" ")
+                                    withStyle(
+                                        SpanStyle(
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Normal,
+                                            color = subtleTitleMetaColor
+                                        )
+                                    ) {
+                                        append("($stopKindLabel)")
+                                    }
+                                }
+                                if (displayCity.isNotBlank()) {
+                                    append(" ")
+                                    withStyle(
+                                        SpanStyle(
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Normal,
+                                            color = subtleTitleMetaColor
+                                        )
+                                    ) {
+                                        append("($displayCity)")
+                                    }
+                                }
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                         Text(
                             text = if (activePlatform != null) {
                                 stringResource(R.string.ui_53b5a3, stop.stopCode, activePlatform.displayLabel, activePlatform.stopCode)
