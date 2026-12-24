@@ -3,6 +3,6 @@
     <style name="Theme.IsraelTransit" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowSplashScreenBackground">#061325</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/avd_splash_logo</item>
-        <item name="android:windowSplashScreenAnimationDuration">1600</item>
+        <item name="android:windowSplashScreenAnimationDuration">900</item>
     </style>
 </resources>
