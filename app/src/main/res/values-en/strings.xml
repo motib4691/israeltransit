@@ -311,6 +311,8 @@
     <string name="stop_platform_label">Platform %1$s</string>
     <string name="stop_platform_label_code">Platform (%1$s)</string>
     <string name="stop_details_invalid_stop_id">Invalid stop ID</string>
+    <string name="stop_kind_rail_label">Train station</string>
+    <string name="stop_kind_light_rail_label">Light rail station</string>
 
     <!-- Saved Stops -->
     <string name="ui_78f784">Save important stops with custom names to find them and plan routes quickly.</string>
@@ -424,7 +426,7 @@
     <string name="ui_8f6762">Download Data &amp; Map Files</string>
     <string name="ui_893caa">Data update guidelines:</string>
     <string name="ui_dd18d3">• Map &amp; Navigation Pack (israel-map-pack.zip): very stable; contains Israel\'s road map, address index, and walking network. Only needs occasional updates.</string>
-    <string name="ui_5b9ba8">• Transit Database (GTFS): updated at the beginning of each month with new routes and schedules. Updating once a month is recommended.</string>
+    <string name="ui_5b9ba8">• Transit Database (GTFS): updated at the beginning of each week with new routes and schedules. Updating once a month is recommended.</string>
     <string name="ui_429116">Direct download links:</string>
     <string name="ui_ce9d3b">Transit data database (israel-transit.sqlite.gz)</string>
     <string name="ui_4a3cf2">Offline map &amp; navigation pack (israel-map-pack.zip)</string>
