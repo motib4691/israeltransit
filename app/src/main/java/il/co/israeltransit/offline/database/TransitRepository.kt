@@ -127,7 +127,8 @@ class TransitRepository(
         val differenceSummary: String,
         val activeWindow: String = "",
         val isPrimary: Boolean = true,
-        val shortDescriptor: String = ""
+        val shortDescriptor: String = "",
+        val isMinor: Boolean = false
     )
 
     data class LineDetailsContext(
@@ -1426,36 +1427,67 @@ class TransitRepository(
 
             if (cityFilteredBundles.isEmpty()) continue
 
-            val primaryBundles = cityFilteredBundles.filter { !isMinorTimeBundle(it) }
-            val minorBundlesCount = cityFilteredBundles.size - primaryBundles.size
-            val bundlesToDisplay = if (primaryBundles.isNotEmpty()) primaryBundles else cityFilteredBundles
-            val foldedMinorCount = if (primaryBundles.isNotEmpty()) minorBundlesCount else 0
+            // כרטיסייה אחת לכל קו: בוחרים את החבילה הראשית ומאחדים את כל החלופות תחתיה
+            val sortedBundles = cityFilteredBundles.sortedWith(
+                compareBy<PairedRouteBundle>(
+                    { if (isMinorTimeBundle(it)) 1 else 0 },
+                    { alternativeSortKey(it.forward.primaryLine).first },
+                    { alternativeSortKey(it.forward.primaryLine).second },
+                    { if (it.backward != null) 0 else 1 },
+                    { -it.forward.lines.size }
+                )
+            )
+            val mainBundle = sortedBundles.first()
+            val forward = mainBundle.forward.primaryLine
+            val backward = mainBundle.backward?.primaryLine
+                ?: sortedBundles.firstNotNullOfOrNull { it.backward?.primaryLine }
 
-            val matchingItems = bundlesToDisplay.map { bundle ->
-                val forward = bundle.forward.primaryLine
-                val backward = bundle.backward?.primaryLine
+            val originStation = forward.originName.ifBlank { forward.name }
+            val destStation = forward.destinationName.ifBlank { backward?.originName.orEmpty() }
 
-                val originStation = forward.originName.ifBlank { forward.name }
-                val destStation = forward.destinationName.ifBlank { backward?.originName.orEmpty() }
+            val cityA = forward.originCity
+                .ifBlank { backward?.destinationCity.orEmpty() }
+                .ifBlank { fallbackCityA }
+            val cityB = forward.destinationCity
+                .ifBlank { backward?.originCity.orEmpty() }
+                .ifBlank { fallbackCityB }
 
-                val cityA = forward.originCity
-                    .ifBlank { backward?.destinationCity.orEmpty() }
-                    .ifBlank { fallbackCityA }
-                val cityB = forward.destinationCity
-                    .ifBlank { backward?.originCity.orEmpty() }
-                    .ifBlank { fallbackCityB }
+            val isUrban = cityA.isNotBlank() && cityB.isNotBlank() && citiesMatch(cityA, cityB)
 
-                val isUrban = cityA.isNotBlank() && cityB.isNotBlank() && citiesMatch(cityA, cityB)
+            val cityHeader = if (isUrban || cityB.isBlank()) {
+                cityA.ifBlank { cityB }
+            } else {
+                "$cityA ⟷ $cityB"
+            }
 
-                val cityHeader = if (isUrban || cityB.isBlank()) {
-                    cityA.ifBlank { cityB }
-                } else {
-                    "$cityA ⟷ $cityB"
-                }
+            val allForwardRouteIds = sortedBundles.flatMap { it.forward.routeIds }.distinct()
+            val allBackwardRouteIds = sortedBundles.flatMap { it.backward?.routeIds.orEmpty() }.distinct()
+            val minorBundlesCount = sortedBundles.count { isMinorTimeBundle(it) }
+            val otherMajorBundlesCount = (sortedBundles.size - minorBundlesCount - if (!isMinorTimeBundle(mainBundle)) 1 else 0).coerceAtLeast(0)
+            val sameEndpointExtras = (mainBundle.forward.lines.size - 1).coerceAtLeast(0) +
+                ((mainBundle.backward?.lines?.size ?: 1) - 1).coerceAtLeast(0)
+            val totalExtras = (sortedBundles.size - 1).coerceAtLeast(0) + sameEndpointExtras
+            val isCircularCard = mainBundle.forward.isCircular && backward == null
 
-                val sameEndpointExtras = (bundle.forward.lines.size - 1).coerceAtLeast(0) +
-                    ((bundle.backward?.lines?.size ?: 1) - 1).coerceAtLeast(0)
+            val label = when {
+                isCircularCard ->
+                    appContext.getString(R.string.line_circular)
+                minorBundlesCount > 0 && otherMajorBundlesCount == 0 && sameEndpointExtras == 0 ->
+                    appContext.resources.getQuantityString(
+                        R.plurals.line_extra_time_variants,
+                        minorBundlesCount,
+                        minorBundlesCount
+                    )
+                totalExtras > 0 ->
+                    appContext.resources.getQuantityString(
+                        R.plurals.line_extra_routes,
+                        totalExtras,
+                        totalExtras
+                    )
+                else -> ""
+            }
 
+            result.add(
                 GroupedTransitLine(
                     lineNumber = forward.lineNumber,
                     agencyName = forward.agencyName,
@@ -1467,51 +1499,14 @@ class TransitRepository(
                     forwardLine = forward,
                     backwardLine = backward,
                     isUrban = isUrban,
-                    alternativeLabel = "",
-                    forwardRouteIds = bundle.forward.routeIds,
-                    backwardRouteIds = bundle.backward?.routeIds ?: emptyList(),
-                    isCircular = bundle.forward.isCircular && backward == null,
-                    extraVariantsCount = sameEndpointExtras,
-                    hasTimeVariants = false
+                    alternativeLabel = label,
+                    forwardRouteIds = allForwardRouteIds,
+                    backwardRouteIds = allBackwardRouteIds,
+                    isCircular = isCircularCard,
+                    extraVariantsCount = totalExtras,
+                    hasTimeVariants = minorBundlesCount > 0
                 )
-            }
-
-            val showAlternativeNumbers = matchingItems.size > 1
-            matchingItems.forEachIndexed { idx, item ->
-                val itemFoldedMinor = if (idx == 0) foldedMinorCount else 0
-                val totalExtras = item.extraVariantsCount + itemFoldedMinor
-                val windowNote = item.forwardLine.activeWindow
-                val label = when {
-                    item.isCircular && showAlternativeNumbers ->
-                        appContext.getString(R.string.line_alt_circular_numbered, idx + 1)
-                    item.isCircular ->
-                        appContext.getString(R.string.line_circular)
-                    showAlternativeNumbers && windowNote.isNotBlank() ->
-                        appContext.getString(R.string.line_alt_numbered_with_window, idx + 1, windowNote)
-                    showAlternativeNumbers ->
-                        appContext.getString(R.string.line_alt_numbered, idx + 1)
-                    itemFoldedMinor > 0 ->
-                        appContext.resources.getQuantityString(
-                            R.plurals.line_extra_time_variants,
-                            itemFoldedMinor,
-                            itemFoldedMinor
-                        )
-                    totalExtras > 0 ->
-                        appContext.resources.getQuantityString(
-                            R.plurals.line_extra_routes,
-                            totalExtras,
-                            totalExtras
-                        )
-                    else -> ""
-                }
-                result.add(
-                    item.copy(
-                        alternativeLabel = label,
-                        extraVariantsCount = totalExtras,
-                        hasTimeVariants = itemFoldedMinor > 0
-                    )
-                )
-            }
+            )
         }
 
         val sortedResult = if (preferredCity.isNotBlank()) {
@@ -1642,7 +1637,8 @@ class TransitRepository(
                         oppositeRouteIds = emptyList(),
                         differenceSummary = "",
                         activeWindow = currentLine.activeWindow,
-                        isPrimary = currentLine.isPrimaryAlt
+                        isPrimary = currentLine.isPrimaryAlt,
+                        isMinor = isMinorTimeVariant(currentLine)
                     )
                 ),
                 activeAlternativeIndex = 0,
@@ -1675,7 +1671,14 @@ class TransitRepository(
                 pair.backward
             }
             Triple(idx, activeBundle, oppositeBundle)
-        }
+        }.sortedWith(
+            compareBy<Triple<Int, DirectionBundle, DirectionBundle?>>(
+                { if (isMinorTimeVariant(it.second.primaryLine)) 1 else 0 },
+                { alternativeSortKey(it.second.primaryLine).first },
+                { alternativeSortKey(it.second.primaryLine).second },
+                { -it.second.lines.size }
+            )
+        )
 
         val stopsByRoute = mutableMapOf<String, List<String>>()
         for ((_, bundle, _) in alternativeSides) {
@@ -1774,7 +1777,8 @@ class TransitRepository(
                 differenceSummary = summary,
                 activeWindow = pLine.activeWindow,
                 isPrimary = pLine.isPrimaryAlt,
-                shortDescriptor = shortDesc
+                shortDescriptor = shortDesc,
+                isMinor = isMinorTimeVariant(pLine)
             )
         }
 
