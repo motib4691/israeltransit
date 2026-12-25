@@ -2,6 +2,12 @@
 package il.co.israeltransit.offline.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,14 +24,20 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -34,11 +46,16 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitRepository
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class OperatorFilterOption(
     val dbFilter: String,
@@ -232,64 +249,125 @@ object OperatorTheme {
 fun WalkingPersonIcon(
     modifier: Modifier = Modifier,
     size: Dp = 22.dp,
-    tint: Color = MaterialTheme.colorScheme.secondary
+    tint: Color = MaterialTheme.colorScheme.secondary,
+    animated: Boolean = false
 ) {
-    Canvas(modifier = modifier.size(size)) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val phase = if (animated) {
+        val transition = rememberInfiniteTransition(label = "walking_person")
+        val animatedPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "walking_phase"
+        )
+        animatedPhase
+    } else {
+        0.85f
+    }
+
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+    ) {
         val w = this.size.width
         val h = this.size.height
-        val stroke = (w * 0.11f).coerceAtLeast(2f)
+        val torsoStroke = (w * 0.12f).coerceAtLeast(2.2f)
+        val legStroke = (w * 0.09f).coerceAtLeast(1.8f)
+        val armStroke = (w * 0.072f).coerceAtLeast(1.5f)
+        val gap = (w * 0.03f).coerceAtLeast(1f)
 
-        // ראש
-        drawCircle(
-            color = tint,
-            radius = w * 0.12f,
-            center = Offset(w * 0.54f, h * 0.17f)
-        )
+        val bob = if (animated) -abs(sin(phase)) * h * 0.025f else 0f
+        val shoulder = Offset(w * 0.49f, h * 0.31f + bob)
+        val hip = Offset(w * 0.45f, h * 0.56f + bob)
+        val headCenter = Offset(w * 0.50f, h * 0.16f + bob)
+        val headRadius = w * 0.095f
 
-        // גוף (מוטה מעט קדימה בכיוון הליכה)
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.52f, h * 0.30f),
-            end = Offset(w * 0.45f, h * 0.59f),
-            strokeWidth = stroke * 1.15f,
-            cap = StrokeCap.Round
-        )
+        val thighLen = h * 0.195f
+        val shinLen = h * 0.195f
+        val upperArmLen = h * 0.165f
+        val forearmLen = h * 0.155f
 
-        // יד קדמית
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.51f, h * 0.35f),
-            end = Offset(w * 0.72f, h * 0.49f),
-            strokeWidth = stroke * 0.9f,
-            cap = StrokeCap.Round
-        )
+        fun legJoints(p: Float): Pair<Offset, Offset> {
+            val thighAngle = sin(p) * 0.52f
+            val kneeBend = 0.10f + 0.42f * maxOf(0f, cos(p - 0.35f))
+            val shinAngle = thighAngle - kneeBend
+            val knee = Offset(
+                hip.x + sin(thighAngle) * thighLen,
+                hip.y + cos(thighAngle) * thighLen
+            )
+            val foot = Offset(
+                knee.x + sin(shinAngle) * shinLen,
+                knee.y + cos(shinAngle) * shinLen
+            )
+            return knee to foot
+        }
 
-        // יד אחורית
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.50f, h * 0.35f),
-            end = Offset(w * 0.28f, h * 0.52f),
-            strokeWidth = stroke * 0.9f,
-            cap = StrokeCap.Round
-        )
+        fun armJoints(p: Float): Pair<Offset, Offset> {
+            val upperAngle = sin(p) * 0.52f
+            val elbowBend = 0.28f + 0.38f * maxOf(0f, sin(p))
+            val forearmAngle = upperAngle + elbowBend
+            val elbow = Offset(
+                shoulder.x + sin(upperAngle) * upperArmLen,
+                shoulder.y + cos(upperAngle) * upperArmLen
+            )
+            val hand = Offset(
+                elbow.x + sin(forearmAngle) * forearmLen,
+                elbow.y + cos(forearmAngle) * forearmLen
+            )
+            return elbow to hand
+        }
 
-        // רגל קדמית
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.45f, h * 0.59f),
-            end = Offset(w * 0.67f, h * 0.89f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
+        val (frontKnee, frontFoot) = legJoints(phase)
+        val (backKnee, backFoot) = legJoints(phase + PI.toFloat())
+        val (frontElbow, frontHand) = armJoints(phase + PI.toFloat())
+        val (backElbow, backHand) = armJoints(phase)
 
-        // רגל אחורית
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.45f, h * 0.59f),
-            end = Offset(w * 0.27f, h * 0.89f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
+        fun drawLimb(
+            start: Offset,
+            mid: Offset,
+            end: Offset,
+            strokeWidth: Float,
+            color: Color,
+            blendMode: BlendMode = BlendMode.SrcOver
+        ) {
+            drawLine(color = color, start = start, end = mid, strokeWidth = strokeWidth, cap = StrokeCap.Round, blendMode = blendMode)
+            drawLine(color = color, start = mid, end = end, strokeWidth = strokeWidth, cap = StrokeCap.Round, blendMode = blendMode)
+        }
+
+        scale(scaleX = if (isRtl) -1f else 1f, scaleY = 1f) {
+            // גפיים אחוריות
+            drawLimb(shoulder, backElbow, backHand, armStroke, tint)
+            drawLimb(hip, backKnee, backFoot, legStroke, tint)
+
+            // גוף וראש
+            drawLine(
+                color = tint,
+                start = shoulder,
+                end = hip,
+                strokeWidth = torsoStroke,
+                cap = StrokeCap.Round
+            )
+            drawCircle(
+                color = tint,
+                radius = headRadius,
+                center = headCenter
+            )
+
+            // רגל קדמית עם קו הפרדה נקי
+            drawLimb(hip, frontKnee, frontFoot, legStroke + gap, Color.Transparent, BlendMode.Clear)
+            drawLimb(hip, frontKnee, frontFoot, legStroke, tint)
+
+            // יד קדמית עם קו הפרדה נקי
+            drawLimb(shoulder, frontElbow, frontHand, armStroke + gap, Color.Transparent, BlendMode.Clear)
+            drawLimb(shoulder, frontElbow, frontHand, armStroke, tint)
+        }
     }
 }
 
