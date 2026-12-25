@@ -522,7 +522,7 @@ private fun WalkTimelineSection(
                 modifier = Modifier.size(28.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    WalkingPersonIcon(size = 18.dp, tint = walkGreen)
+                    WalkingPersonIcon(size = 18.dp, tint = walkGreen, animated = true)
                 }
             }
             DottedTimelineLine(
@@ -1189,7 +1189,7 @@ fun JourneyDetailsScreen(
                         itemVerticalAlignment = Alignment.CenterVertically
                     ) {
                         journey.initialWalk?.let {
-                            WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+                            WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary, animated = true)
                             if (journey.legs.isNotEmpty()) {
                                 Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             } else {
@@ -1220,14 +1220,14 @@ fun JourneyDetailsScreen(
                                 Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 val nextLeg = journey.legs[idx + 1]
                                 if (journey.transferWalks.containsKey(idx) || leg.toStopId != nextLeg.fromStopId) {
-                                    WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+                                    WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary, animated = true)
                                     Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                         journey.finalWalk?.let {
                             Text(dirArrow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary)
+                            WalkingPersonIcon(size = 20.dp, tint = MaterialTheme.colorScheme.secondary, animated = true)
                         }
                     }
 
