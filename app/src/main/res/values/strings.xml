@@ -729,6 +729,8 @@
     <string name="op_galim">גלים</string>
     <string name="op_sham_nazareth">ש.א.מ (נצרת)</string>
     <string name="op_nazareth_tourism">נסיעות ותיירות נצרת</string>
+    <string name="op_derech_egged">דרך אגד</string>
+    <string name="op_extra">אקסטרה</string>
 
     <!-- שגיאות תכנון מסלול -->
     <string name="route_error_select_origin_dest">יש לבחור תחנת מוצא ותחנת יעד.</string>
