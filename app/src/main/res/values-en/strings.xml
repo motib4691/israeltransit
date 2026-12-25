@@ -262,6 +262,10 @@
     <string name="wait_in_one_hour_and">in 1 hour and %1$s</string>
     <string name="wait_in_two_hours_and">in 2 hours and %1$s</string>
     <string name="wait_in_hours_and">in %1$d hours and %2$s</string>
+    <string name="line_all_auto_by_time">Auto (by time)</string>
+    <string name="line_more_alternatives">More (%1$d)</string>
+    <string name="line_hide_more_alternatives">Less ▴</string>
+    <string name="line_schedule_alt_legend">● Different alternative from main route — tap a time to view its stops</string>
 
     <plurals name="line_extra_time_variants">
         <item quantity="one">+%1$d time variant</item>
