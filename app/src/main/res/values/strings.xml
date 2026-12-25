@@ -262,6 +262,11 @@
     <string name="wait_in_one_hour_and">בעוד שעה ו-%1$s</string>
     <string name="wait_in_two_hours_and">בעוד שעתיים ו-%1$s</string>
     <string name="wait_in_hours_and">בעוד %1$d שעות ו-%2$s</string>
+    <string name="line_all_auto_by_time">לפי שעה (הכל)</string>
+    <string name="line_more_alternatives">נוספות (%1$d)</string>
+    <string name="line_hide_more_alternatives">פחות ▴</string>
+    <string name="line_schedule_alt_legend">● חלופה שונה מהמסלול הראשי — לחץ על שעה להצגת התחנות</string>
+
 
     <plurals name="line_extra_time_variants">
         <item quantity="one">+%1$d חלופת זמנים</item>
