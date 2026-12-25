@@ -729,6 +729,8 @@
     <string name="op_galim">Galim</string>
     <string name="op_sham_nazareth">S.A.M. (Nazareth)</string>
     <string name="op_nazareth_tourism">Nazareth Travel &amp; Tourism</string>
+    <string name="op_derech_egged">Derech Egged</string>
+    <string name="op_extra">Extra</string>
 
     <!-- Route Planning Errors -->
     <string name="route_error_select_origin_dest">Please select an origin and a destination.</string>
