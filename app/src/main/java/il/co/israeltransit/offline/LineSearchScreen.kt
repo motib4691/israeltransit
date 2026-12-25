@@ -310,17 +310,12 @@ private fun getTripStopTimes(database: TransitDatabase, tripId: String): Map<Int
 private fun formatAlternativeChipLabel(alt: TransitRepository.LineAlternativeOption): String {
     val descriptor = alt.shortDescriptor.trim()
     val window = alt.activeWindow.trim()
-    return buildString {
-        append(alt.label)
-        if (descriptor.isNotBlank() && descriptor != window) {
-            append(": ")
-            append(descriptor)
-        }
-        if (window.isNotBlank()) {
-            append(" (")
-            append(window)
-            append(")")
-        }
+    return when {
+        descriptor.isNotBlank() && window.isNotBlank() && descriptor != window ->
+            "$descriptor ($window)"
+        descriptor.isNotBlank() -> descriptor
+        window.isNotBlank() -> "${alt.label} ($window)"
+        else -> alt.label
     }
 }
 
@@ -379,8 +374,11 @@ fun LineSearchScreen(
     var selectedLine by remember { mutableStateOf<TransitRepository.TransitLine?>(null) }
     var detailsContext by remember { mutableStateOf<TransitRepository.LineDetailsContext?>(null) }
 
-    var isAllAlternativesMode by remember { mutableStateOf(false) }
+    // ברירת מחדל: "לפי שעה (הכל)" — מציג תמיד את האוטובוס הבא שיוצא בפועל בכל החלופות
+    var isAllAlternativesMode by remember { mutableStateOf(true) }
+    var showMinorAlternatives by remember { mutableStateOf(false) }
     var manualSubVariantId by remember { mutableStateOf<String?>(null) }
+    var tripSelectionVersion by remember { mutableIntStateOf(0) }
     var showDifferencesDialog by remember { mutableStateOf(false) }
 
     var selectedStopSequenceIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -448,7 +446,8 @@ fun LineSearchScreen(
         } else {
             selectedLine = null
             selectedRouteId = null
-            isAllAlternativesMode = false
+            isAllAlternativesMode = true
+            showMinorAlternatives = false
             manualSubVariantId = null
             userPickedStopInList = false
         }
@@ -538,7 +537,7 @@ fun LineSearchScreen(
         }
     }
 
-    LaunchedEffect(activeQueryRouteIds, refStop?.stopId, userPickedStopInList) {
+    LaunchedEffect(activeQueryRouteIds, refStop?.stopId, userPickedStopInList, tripSelectionVersion) {
         if (activeQueryRouteIds.isNotEmpty()) {
             val stopIdForQuery = if (userPickedStopInList || activeQueryRouteIds.size == 1) refStop?.stopId else null
             val info = withContext(Dispatchers.IO) {
@@ -552,7 +551,7 @@ fun LineSearchScreen(
         }
     }
 
-    LaunchedEffect(activeQueryRouteIds, isTodayMode, selectedDayOfWeek) {
+    LaunchedEffect(activeQueryRouteIds, isTodayMode, selectedDayOfWeek, tripSelectionVersion) {
         if (activeQueryRouteIds.isNotEmpty()) {
             val now = TransitScheduleRepository.nowIsrael()
             val targetDay = if (isTodayMode) scheduleRepo.currentServiceDate(now).dayOfWeek else selectedDayOfWeek
@@ -1076,12 +1075,14 @@ fun LineSearchScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     SearchHistoryHelper.addHistory(context, "line_history", group.lineNumber)
-                                    isAllAlternativesMode = false
+                                    isAllAlternativesMode = true
+                                    showMinorAlternatives = false
                                     manualSubVariantId = null
                                     userPickedStopInList = false
                                     selectedStopSequenceIndex = 0
                                     selectedTripIdForTimeline = null
                                     selectedTripRouteId = null
+                                    tripSelectionVersion++
                                     selectedRouteId = group.forwardLine.routeId
                                     selectedLine = group.forwardLine
                                 }
@@ -1108,12 +1109,14 @@ fun LineSearchScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         SearchHistoryHelper.addHistory(context, "line_history", group.lineNumber)
-                                        isAllAlternativesMode = false
+                                        isAllAlternativesMode = true
+                                        showMinorAlternatives = false
                                         manualSubVariantId = null
                                         userPickedStopInList = false
                                         selectedStopSequenceIndex = 0
                                         selectedTripIdForTimeline = null
                                         selectedTripRouteId = null
+                                        tripSelectionVersion++
                                         selectedRouteId = group.backwardLine.routeId
                                         selectedLine = group.backwardLine
                                     }
@@ -1227,11 +1230,14 @@ fun LineSearchScreen(
                         if (oppRouteId != null) {
                             FilledTonalButton(
                                 onClick = {
+                                    isAllAlternativesMode = true
+                                    showMinorAlternatives = false
                                     manualSubVariantId = null
                                     userPickedStopInList = false
                                     selectedStopSequenceIndex = 0
                                     selectedTripIdForTimeline = null
                                     selectedTripRouteId = null
+                                    tripSelectionVersion++
                                     selectedRouteId = oppRouteId
                                 },
                                 shape = RoundedCornerShape(20.dp),
@@ -1276,8 +1282,19 @@ fun LineSearchScreen(
                     )
                     Text(stringResource(R.string.ui_e0e1dc, currentStops.size), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
 
-                    // בורר חלופות עליון מובחן (רק כשיש לקו מספר חלופות בעלות מוצא/יעד שונה)
-                    if (ctx != null && ctx.alternatives.size > 1) {
+                    // בורר מאוחד יחיד לחלופות ולוריאציות זמנים (ברירת מחדל: לפי שעה - הכל)
+                    if (ctx != null && (ctx.alternatives.size > 1 || ctx.subVariants.size > 1)) {
+                        val mainAlternatives = ctx.alternatives.filter { !it.isMinor }
+                            .ifEmpty { ctx.alternatives }
+                        val minorAlternatives = if (ctx.alternatives.any { !it.isMinor }) {
+                            ctx.alternatives.filter { it.isMinor }
+                        } else {
+                            emptyList()
+                        }
+                        val activeAltIsMinor = !isAllAlternativesMode &&
+                            ctx.alternatives.getOrNull(ctx.activeAlternativeIndex)?.isMinor == true
+                        val expandMinorChips = showMinorAlternatives || activeAltIsMinor
+
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -1285,40 +1302,8 @@ fun LineSearchScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             itemVerticalAlignment = Alignment.CenterVertically
                         ) {
-                            ctx.alternatives.forEachIndexed { idx, alt ->
-                                val selected = !isAllAlternativesMode && ctx.activeAlternativeIndex == idx
-                                val altChipText = formatAlternativeChipLabel(alt)
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        isAllAlternativesMode = false
-                                        manualSubVariantId = null
-                                        userPickedStopInList = false
-                                        selectedStopSequenceIndex = 0
-                                        selectedTripIdForTimeline = null
-                                        selectedTripRouteId = null
-                                        selectedRouteId = alt.primaryLine.routeId
-                                        selectedLine = alt.primaryLine
-                                    },
-                                    label = {
-                                        Text(
-                                            text = altChipText,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f),
-                                        selectedLabelColor = MaterialTheme.colorScheme.secondary
-                                    )
-                                )
-                            }
-
                             FilterChip(
-                                selected = isAllAlternativesMode,
+                                selected = isAllAlternativesMode && manualSubVariantId == null,
                                 onClick = {
                                     isAllAlternativesMode = true
                                     manualSubVariantId = null
@@ -1326,10 +1311,11 @@ fun LineSearchScreen(
                                     selectedStopSequenceIndex = 0
                                     selectedTripIdForTimeline = null
                                     selectedTripRouteId = null
+                                    tripSelectionVersion++
                                 },
                                 label = {
                                     Text(
-                                        text = stringResource(R.string.ui_402b9d),
+                                        text = stringResource(R.string.line_all_auto_by_time),
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -1338,10 +1324,120 @@ fun LineSearchScreen(
                                 },
                                 shape = RoundedCornerShape(16.dp),
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f),
-                                    selectedLabelColor = MaterialTheme.colorScheme.secondary
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary
                                 )
                             )
+
+                            if (ctx.alternatives.size > 1) {
+                                mainAlternatives.forEach { alt ->
+                                    val altIdx = ctx.alternatives.indexOf(alt)
+                                    val selected = !isAllAlternativesMode && ctx.activeAlternativeIndex == altIdx && manualSubVariantId == null
+                                    val altChipText = formatAlternativeChipLabel(alt)
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            isAllAlternativesMode = false
+                                            manualSubVariantId = null
+                                            userPickedStopInList = false
+                                            selectedStopSequenceIndex = 0
+                                            selectedTripIdForTimeline = null
+                                            selectedTripRouteId = null
+                                            tripSelectionVersion++
+                                            selectedRouteId = alt.primaryLine.routeId
+                                            selectedLine = alt.primaryLine
+                                        },
+                                        label = {
+                                            Text(
+                                                text = altChipText,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f),
+                                            selectedLabelColor = MaterialTheme.colorScheme.secondary
+                                        )
+                                    )
+                                }
+
+                                if (expandMinorChips) {
+                                    minorAlternatives.forEach { alt ->
+                                        val altIdx = ctx.alternatives.indexOf(alt)
+                                        val selected = !isAllAlternativesMode && ctx.activeAlternativeIndex == altIdx && manualSubVariantId == null
+                                        val altChipText = formatAlternativeChipLabel(alt)
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                isAllAlternativesMode = false
+                                                manualSubVariantId = null
+                                                userPickedStopInList = false
+                                                selectedStopSequenceIndex = 0
+                                                selectedTripIdForTimeline = null
+                                                selectedTripRouteId = null
+                                                tripSelectionVersion++
+                                                selectedRouteId = alt.primaryLine.routeId
+                                                selectedLine = alt.primaryLine
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = altChipText,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f),
+                                                selectedLabelColor = MaterialTheme.colorScheme.secondary
+                                            )
+                                        )
+                                    }
+                                }
+
+                                if (minorAlternatives.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = { showMinorAlternatives = !showMinorAlternatives },
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.height(32.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(
+                                            text = if (expandMinorChips && !activeAltIsMinor) {
+                                                stringResource(R.string.line_hide_more_alternatives)
+                                            } else {
+                                                stringResource(R.string.line_more_alternatives, minorAlternatives.size)
+                                            },
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!isAllAlternativesMode && ctx.subVariants.size > 1) {
+                                ctx.subVariants.forEach { sub ->
+                                    FilterChip(
+                                        selected = manualSubVariantId == sub.routeId,
+                                        onClick = {
+                                            manualSubVariantId = sub.routeId
+                                            selectedStopSequenceIndex = 0
+                                            userPickedStopInList = false
+                                            selectedTripIdForTimeline = null
+                                            selectedTripRouteId = sub.routeId
+                                            tripSelectionVersion++
+                                        },
+                                        label = { Text(sub.label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                }
+                            }
 
                             OutlinedButton(
                                 onClick = { showDifferencesDialog = true },
@@ -1365,53 +1461,6 @@ fun LineSearchScreen(
             ) {
                 Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(stringResource(R.string.ui_35311b), fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
-
-                    // בורר משני קומפקטי לתתי-מסלולים בעלי אותם מוצא ויעד (ברירת מחדל: אוטומטי לפי שעה)
-                    if (!isAllAlternativesMode && ctx != null && ctx.subVariants.size > 1) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                selected = manualSubVariantId == null,
-                                onClick = {
-                                    manualSubVariantId = null
-                                    selectedStopSequenceIndex = 0
-                                    userPickedStopInList = false
-                                    selectedTripIdForTimeline = null
-                                    selectedTripRouteId = null
-                                },
-                                label = { Text(stringResource(R.string.ui_4f8abc), fontSize = 11.sp, maxLines = 1, softWrap = false) },
-                                shape = RoundedCornerShape(14.dp)
-                            )
-
-                            ctx.subVariants.forEach { sub ->
-                                FilterChip(
-                                    selected = manualSubVariantId == sub.routeId,
-                                    onClick = {
-                                        manualSubVariantId = sub.routeId
-                                        selectedStopSequenceIndex = 0
-                                        userPickedStopInList = false
-                                        selectedTripIdForTimeline = null
-                                        selectedTripRouteId = sub.routeId
-                                    },
-                                    label = { Text(sub.label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                            }
-
-                            if (ctx.alternatives.size <= 1) {
-                                TextButton(
-                                    onClick = { showDifferencesDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                ) {
-                                    Text(stringResource(R.string.ui_e0fd56), fontSize = 11.sp, maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                    }
 
                     val info = nextDepartureInfo
                     if (info != null) {
@@ -1654,6 +1703,20 @@ fun LineSearchScreen(
                             nowLocal.toLocalTime().toSecondOfDay()
                         }
                         val isViewingToday = isTodayMode || selectedDayOfWeek == nowServiceDate.dayOfWeek
+                        val primaryRouteIdForSchedule = ctx?.alternatives?.firstOrNull { !it.isMinor }?.primaryLine?.routeId
+                            ?: ctx?.alternatives?.firstOrNull()?.primaryLine?.routeId
+                            ?: baseLine.routeId
+                        val hasAltDeparturesInSchedule = isAllAlternativesMode &&
+                            dailyDepartures.any { it.routeId != primaryRouteIdForSchedule }
+
+                        if (hasAltDeparturesInSchedule) {
+                            Text(
+                                text = stringResource(R.string.line_schedule_alt_legend),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
 
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -1664,6 +1727,7 @@ fun LineSearchScreen(
                                 val isSpecial = dep.isLastFridayTrip || dep.isFirstSaturdayTrip
                                 val isCurrentTrip = dep.tripId == selectedTripIdForTimeline
                                 val isPastTrip = isViewingToday && dep.departureSeconds < nowServiceSeconds
+                                val isAltVariantTrip = hasAltDeparturesInSchedule && dep.routeId != primaryRouteIdForSchedule
 
                                 val backgroundColor = when {
                                     isCurrentTrip -> MaterialTheme.colorScheme.primary
@@ -1687,20 +1751,35 @@ fun LineSearchScreen(
                                             selectedTripRouteId = dep.routeId
                                         }
                                 ) {
-                                    Text(
-                                        text = dep.departureAt.format(timeFormatter),
+                                    Row(
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        fontWeight = if (isCurrentTrip) FontWeight.Bold else FontWeight.Medium,
-                                        color = when {
-                                            isCurrentTrip -> Color.White
-                                            isPastTrip -> MaterialTheme.colorScheme.outline
-                                            isSpecial -> Color(0xFFE65100)
-                                            else -> MaterialTheme.colorScheme.onSurface
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        if (isAltVariantTrip) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .background(
+                                                        color = if (isCurrentTrip) Color.White else MaterialTheme.colorScheme.secondary,
+                                                        shape = CircleShape
+                                                    )
+                                            )
                                         }
-                                    )
+                                        Text(
+                                            text = dep.departureAt.format(timeFormatter),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            fontWeight = if (isCurrentTrip) FontWeight.Bold else FontWeight.Medium,
+                                            color = when {
+                                                isCurrentTrip -> Color.White
+                                                isPastTrip -> MaterialTheme.colorScheme.outline
+                                                isSpecial -> Color(0xFFE65100)
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
