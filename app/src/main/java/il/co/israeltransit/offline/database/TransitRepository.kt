@@ -1338,8 +1338,23 @@ class TransitRepository(
         }
 
         if (cleanAgency.isNotEmpty()) {
-            conditions.add("a.agency_name LIKE ?")
-            args.add("%$cleanAgency%")
+            when (cleanAgency) {
+                "אגד" -> {
+                    conditions.add("a.agency_name LIKE ? AND a.agency_name NOT LIKE ?")
+                    args.add("%אגד%")
+                    args.add("%דרך אגד%")
+                }
+                "דן" -> {
+                    conditions.add("a.agency_name LIKE ? AND a.agency_name NOT LIKE ? AND a.agency_name NOT LIKE ?")
+                    args.add("%דן%")
+                    args.add("%דן בדרום%")
+                    args.add("%דן באר שבע%")
+                }
+                else -> {
+                    conditions.add("a.agency_name LIKE ?")
+                    args.add("%$cleanAgency%")
+                }
+            }
         }
 
         val whereClause = if (conditions.isNotEmpty()) "WHERE " + conditions.joinToString(" AND ") else ""
