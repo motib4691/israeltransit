@@ -60,29 +60,32 @@ object OperatorTheme {
      */
     val ALL_OPERATORS = listOf(
         OperatorFilterOption("אגד", R.string.op_egged),
+        OperatorFilterOption("דרך אגד", R.string.op_derech_egged),
         OperatorFilterOption("דן", R.string.op_dan),
         OperatorFilterOption("מטרופולין", R.string.op_metropoline),
         OperatorFilterOption("קווים", R.string.op_kavim),
         OperatorFilterOption("אלקטרה אפיקים", R.string.op_electra_afikim),
         OperatorFilterOption("סופרבוס", R.string.op_superbus),
         OperatorFilterOption("תנופה", R.string.op_tnufa),
+        OperatorFilterOption("אקסטרה", R.string.op_extra),
         OperatorFilterOption("רכבת ישראל", R.string.op_israel_railways),
-        OperatorFilterOption("כפיר (רכבת קלה ירושלים)", R.string.op_kfir),
-        OperatorFilterOption("דנקל (תבל מטרו ת\"א)", R.string.op_dankal),
+        OperatorFilterOption("כפיר", R.string.op_kfir),
+        OperatorFilterOption("תבל", R.string.op_dankal),
         OperatorFilterOption("דן בדרום", R.string.op_dan_darom),
         OperatorFilterOption("דן באר שבע", R.string.op_dan_beersheba),
         OperatorFilterOption("בית שמש אקספרס", R.string.op_beit_shemesh_express),
         OperatorFilterOption("נתיב אקספרס", R.string.op_nateev_express),
         OperatorFilterOption("גלים", R.string.op_galim),
-        OperatorFilterOption("ש.א.מ (נצרת)", R.string.op_sham_nazareth),
-        OperatorFilterOption("נסיעות ותיירות נצרת", R.string.op_nazareth_tourism)
+        OperatorFilterOption("ש.א.מ", R.string.op_sham_nazareth),
+        OperatorFilterOption("נסיעות ותיירות", R.string.op_nazareth_tourism)
     )
 
     fun getOperatorColor(agencyName: String): Color {
         val name = agencyName.trim()
         return when {
-            name.contains("אגד תעבורה") -> Color(0xFF2E7D32)
-            name.contains("אגד") && !name.contains("תעבורה") -> Color(0xFF1B5E20)
+            name.contains("דרך אגד") -> Color(0xFF2E7D32)
+            name.contains("אגד") -> Color(0xFF1B5E20)
+            name.contains("תבל") || name.contains("דנקל") -> Color(0xFF00695C)
             name.contains("דן בדרום") || name.contains("דן באר שבע") -> Color(0xFF1976D2)
             name.contains("דן") && !name.contains("בדרום") && !name.contains("באר שבע") -> Color(0xFF0D47A1)
             name.contains("קווים") -> Color(0xFF0277BD)
@@ -93,13 +96,12 @@ object OperatorTheme {
             name.contains("אקסטרה") || name.contains("extra", ignoreCase = true) -> Color(0xFFC2185B)
             name.contains("רכבת ישראל") -> Color(0xFF01579B)
             name.contains("כפיר") || name.contains("הקלה בירושלים") -> Color(0xFFB71C1C)
-            name.contains("תבל") || name.contains("דנקל") -> Color(0xFF00695C)
             name.contains("בית שמש") -> Color(0xFF880E4F)
             name.contains("נתיב אקספרס") -> Color(0xFF37474F)
             name.contains("גלים") -> Color(0xFF0097A7)
             name.contains("ש.א.מ") || name.contains("ש.א.מ.") -> Color(0xFF5D4037)
             name.contains("נסיעות ותיירות") -> Color(0xFF455A64)
-            name.contains("ג'י-בי") || name.contains("גי בי") || name.contains("gb", ignoreCase = true) -> Color(0xFF512DA8)
+            name.contains("ג'י-בי") || name.contains("גי בי") || name.contains("גי.בי") || name.contains("gb", ignoreCase = true) -> Color(0xFF512DA8)
             name.contains("כרמלית") -> Color(0xFFD84315)
             name.contains("רכבלית") || name.contains("כבל אקספרס") -> Color(0xFF303F9F)
             name.contains("גולן") -> Color(0xFF33691E)
@@ -110,8 +112,9 @@ object OperatorTheme {
     fun getOperatorDrawableName(agencyName: String): String? {
         val name = agencyName.trim()
         return when {
-            name.contains("אגד תעבורה") -> "op_egged_taavura"
+            name.contains("דרך אגד") -> "op_derech_egged"
             name.contains("אגד") -> "op_egged"
+            name.contains("תבל") || name.contains("דנקל") -> "op_dankal"
             name.contains("דן בדרום") -> "op_dan_darom"
             name.contains("דן באר שבע") -> "op_dan_beersheba"
             name.contains("דן") -> "op_dan"
@@ -123,13 +126,12 @@ object OperatorTheme {
             name.contains("אקסטרה") || name.contains("extra", ignoreCase = true) -> "op_extra"
             name.contains("רכבת ישראל") -> "op_rail"
             name.contains("כפיר") || name.contains("הקלה בירושלים") -> "op_kfir"
-            name.contains("תבל") || name.contains("דנקל") -> "op_dankal"
             name.contains("בית שמש") -> "op_beit_shemesh"
             name.contains("נתיב אקספרס") -> "op_nateev_express"
             name.contains("גלים") -> "op_galim"
             name.contains("ש.א.מ") || name.contains("ש.א.מ.") -> "op_sham_nazareth"
             name.contains("נסיעות ותיירות") -> "op_nazareth_tourism"
-            name.contains("ג'י-בי") || name.contains("גי בי") || name.contains("gb", ignoreCase = true) -> "op_gb_tours"
+            name.contains("ג'י-בי") || name.contains("גי בי") || name.contains("גי.בי") || name.contains("gb", ignoreCase = true) -> "op_gb_tours"
             name.contains("כרמלית") -> "op_carmelit"
             name.contains("רכבלית") || name.contains("כבל אקספרס") -> "op_rakbalit"
             name.contains("גולן") -> "op_golan"
