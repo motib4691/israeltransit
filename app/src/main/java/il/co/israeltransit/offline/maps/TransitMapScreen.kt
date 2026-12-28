@@ -1,3 +1,4 @@
+
 package il.co.israeltransit.offline.maps
 
 import android.Manifest
@@ -9,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,8 +24,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,7 +44,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -68,7 +73,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -87,6 +94,7 @@ import il.co.israeltransit.offline.database.TransitRepository
 import il.co.israeltransit.offline.ui.OperatorTheme
 import il.co.israeltransit.offline.ui.RouteFromButton
 import il.co.israeltransit.offline.ui.RouteToButton
+import il.co.israeltransit.offline.ui.TransitLineBadge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,25 +103,41 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.lineCap
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineJoin
+import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
+import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 private const val STOP_LAYER_ID = "transit-stops-individual"
 private const val PICKED_PIN_SOURCE_ID = "transit-picked-pin-source"
 private const val PICKED_PIN_LAYER_ID = "transit-picked-pin-layer"
 private const val ORIGIN_PIN_SOURCE_ID = "transit-origin-pin-source"
 private const val ORIGIN_PIN_LAYER_ID = "transit-origin-pin-layer"
+private const val PREVIEW_ROUTE_SOURCE_ID = "transit-preview-route-source"
+private const val PREVIEW_ROUTE_LAYER_ID = "transit-preview-route-layer"
+private const val PREVIEW_STOPS_SOURCE_ID = "transit-preview-stops-source"
+private const val PREVIEW_STOPS_LAYER_ID = "transit-preview-stops-layer"
 
 private data class SelectedTransitStop(
     val id: String,
@@ -194,7 +218,7 @@ private fun CompassNeedleIcon(
 ) {
     Canvas(
         modifier = modifier
-            .size(26.dp)
+            .size(24.dp)
             .graphicsLayer { rotationZ = -bearingDegrees }
     ) {
         val cx = size.width / 2f
@@ -259,6 +283,186 @@ private fun MapHomeIconGraphic(
     }
 }
 
+@Composable
+private fun SearchIconGraphic(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(17.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = (w * 0.11f).coerceAtLeast(1.8f)
+        val radius = w * 0.31f
+        val center = Offset(w * 0.41f, h * 0.41f)
+        drawCircle(
+            color = tint,
+            radius = radius,
+            center = center,
+            style = Stroke(width = stroke)
+        )
+        drawLine(
+            color = tint,
+            start = Offset(center.x + radius * 0.71f, center.y + radius * 0.71f),
+            end = Offset(w * 0.88f, h * 0.88f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun CitiesIconGraphic(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(15.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = (w * 0.10f).coerceAtLeast(1.5f)
+        // בניין ראשי
+        drawRect(
+            color = tint,
+            topLeft = Offset(w * 0.18f, h * 0.22f),
+            size = androidx.compose.ui.geometry.Size(w * 0.36f, h * 0.66f),
+            style = Stroke(width = stroke, join = StrokeJoin.Round)
+        )
+        // בניין נמוך סמוך
+        drawRect(
+            color = tint,
+            topLeft = Offset(w * 0.54f, h * 0.42f),
+            size = androidx.compose.ui.geometry.Size(w * 0.28f, h * 0.46f),
+            style = Stroke(width = stroke, join = StrokeJoin.Round)
+        )
+        // קו קרקע
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.10f, h * 0.88f),
+            end = Offset(w * 0.90f, h * 0.88f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun MyLocationIconGraphic(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(21.dp)) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val stroke = 2.dp.toPx()
+        val ringR = size.width * 0.30f
+
+        drawCircle(
+            color = tint,
+            radius = ringR,
+            center = Offset(cx, cy),
+            style = Stroke(width = stroke)
+        )
+        drawCircle(
+            color = tint,
+            radius = size.width * 0.10f,
+            center = Offset(cx, cy)
+        )
+        val tickOuter = size.width * 0.45f
+        val tickInner = ringR
+        drawLine(tint, Offset(cx, cy - tickOuter), Offset(cx, cy - tickInner), stroke, StrokeCap.Round)
+        drawLine(tint, Offset(cx, cy + tickInner), Offset(cx, cy + tickOuter), stroke, StrokeCap.Round)
+        drawLine(tint, Offset(cx - tickOuter, cy), Offset(cx - tickInner, cy), stroke, StrokeCap.Round)
+        drawLine(tint, Offset(cx + tickInner, cy), Offset(cx + tickOuter, cy), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun StopMarkerBadgeGraphic(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.8.dp.toPx()
+        drawCircle(
+            color = tint.copy(alpha = 0.14f),
+            radius = w * 0.44f,
+            center = Offset(w / 2f, h / 2f)
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.44f,
+            center = Offset(w / 2f, h / 2f),
+            style = Stroke(width = stroke)
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.16f,
+            center = Offset(w / 2f, h / 2f)
+        )
+    }
+}
+
+@Composable
+private fun OsmAndScaleBar(
+    zoom: Double,
+    latitude: Double,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val safeZoom = zoom.coerceIn(2.0, 22.0)
+    val cosLat = cos(Math.toRadians(latitude)).coerceAtLeast(0.1)
+    val metersPerPx = (156543.03392 * cosLat) / 2.0.pow(safeZoom)
+    val metersPerDp = metersPerPx * density.density
+    val targetMeters = metersPerDp * 72.0
+
+    val niceDistances = intArrayOf(
+        10, 20, 50, 100, 200, 500,
+        1000, 2000, 5000, 10000, 20000, 50000, 100000
+    )
+    val chosenMeters = niceDistances.lastOrNull { it <= targetMeters } ?: niceDistances.first()
+    val barWidthDp = ((chosenMeters / metersPerDp).toFloat()).coerceIn(36f, 110f).dp
+
+    val label = if (chosenMeters >= 1000) {
+        val km = chosenMeters / 1000
+        stringResource(R.string.map_scale_km, km.toString())
+    } else {
+        stringResource(R.string.map_scale_meters, chosenMeters)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            val lineColor = MaterialTheme.colorScheme.onSurface
+            Canvas(
+                modifier = Modifier
+                    .width(barWidthDp)
+                    .height(6.dp)
+            ) {
+                val stroke = 1.6.dp.toPx()
+                val yBottom = size.height - stroke / 2f
+                drawLine(lineColor, Offset(0f, 0f), Offset(0f, yBottom), stroke)
+                drawLine(lineColor, Offset(0f, yBottom), Offset(size.width, yBottom), stroke)
+                drawLine(lineColor, Offset(size.width, 0f), Offset(size.width, yBottom), stroke)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransitMapScreen(
@@ -311,6 +515,14 @@ fun TransitMapScreen(
         mutableFloatStateOf(0f)
     }
 
+    var mapZoom by remember {
+        mutableDoubleStateOf(initialZoom)
+    }
+
+    var mapCenterLat by remember {
+        mutableDoubleStateOf(initialLatitude)
+    }
+
     var selectedStop by remember {
         mutableStateOf<SelectedTransitStop?>(null)
     }
@@ -329,6 +541,18 @@ fun TransitMapScreen(
 
     var linesError by remember {
         mutableStateOf<String?>(null)
+    }
+
+    var previewedLine by remember {
+        mutableStateOf<TransitStopLine?>(null)
+    }
+
+    var isLoadingRoutePreview by remember {
+        mutableStateOf(false)
+    }
+
+    var savedCameraBeforePreview by remember {
+        mutableStateOf<CameraPosition?>(null)
     }
 
     var pickedLocation by remember {
@@ -375,15 +599,14 @@ fun TransitMapScreen(
         mutableStateOf(false)
     }
 
-    val compactUniqueLineNumbers = remember(selectedLines) {
+    val compactUniqueLines = remember(selectedLines) {
         selectedLines
-            .map { it.lineNumber.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
+            .filter { it.lineNumber.isNotBlank() }
+            .distinctBy { it.lineNumber.trim() }
             .sortedWith(
-                compareBy<String>(
-                    { it.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE },
-                    { it }
+                compareBy<TransitStopLine>(
+                    { it.lineNumber.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE },
+                    { it.lineNumber }
                 )
             )
     }
@@ -435,6 +658,189 @@ fun TransitMapScreen(
 
     fun updateOriginPinOnMap(latitude: Double?, longitude: Double?) {
         updateMapPin(ORIGIN_PIN_SOURCE_ID, ORIGIN_PIN_LAYER_ID, "#2E7D32", latitude, longitude)
+    }
+
+    fun clearPreviewedLineFromMap() {
+        val map = activeMap ?: return
+        map.getStyle { style ->
+            if (!style.isFullyLoaded) return@getStyle
+            try {
+                if (style.getLayer(PREVIEW_STOPS_LAYER_ID) != null) {
+                    style.removeLayer(PREVIEW_STOPS_LAYER_ID)
+                }
+                if (style.getLayer(PREVIEW_ROUTE_LAYER_ID) != null) {
+                    style.removeLayer(PREVIEW_ROUTE_LAYER_ID)
+                }
+                if (style.getSource(PREVIEW_STOPS_SOURCE_ID) != null) {
+                    style.removeSource(PREVIEW_STOPS_SOURCE_ID)
+                }
+                if (style.getSource(PREVIEW_ROUTE_SOURCE_ID) != null) {
+                    style.removeSource(PREVIEW_ROUTE_SOURCE_ID)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun closeLinePreviewAndRestoreCamera() {
+        clearPreviewedLineFromMap()
+        val prevCamera = savedCameraBeforePreview
+        previewedLine = null
+        isLoadingRoutePreview = false
+        savedCameraBeforePreview = null
+        if (prevCamera != null) {
+            activeMap?.animateCamera(CameraUpdateFactory.newCameraPosition(prevCamera), 550)
+        }
+    }
+
+    fun openLinePreviewOnMap(line: TransitStopLine) {
+        val map = activeMap ?: return
+        if (savedCameraBeforePreview == null) {
+            savedCameraBeforePreview = map.cameraPosition
+        }
+        previewedLine = line
+        isLoadingRoutePreview = true
+
+        val currentStopId = selectedStop?.id
+        coroutineScope.launch {
+            val (pathCoords, routeStops) = withContext(Dispatchers.IO) {
+                val shapePts = if (line.patternId > 0) {
+                    transitRepository.getShapeCoordinatesForPattern(line.patternId)
+                } else {
+                    emptyList()
+                }
+                val stopsList = if (line.patternId > 0) {
+                    transitRepository.getStopsForPattern(line.patternId, 500)
+                        .ifEmpty { transitRepository.getStopsForLine(line.routeId, 500) }
+                } else {
+                    transitRepository.getStopsForLine(line.routeId, 500)
+                }
+                val resolvedPath = if (shapePts.size >= 2) {
+                    shapePts
+                } else {
+                    stopsList.mapNotNull { st ->
+                        if (st.latitude != null && st.longitude != null) st.latitude to st.longitude else null
+                    }
+                }
+                resolvedPath to stopsList
+            }
+
+            if (previewedLine?.routeId != line.routeId) return@launch
+            isLoadingRoutePreview = false
+
+            if (pathCoords.size < 2) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.map_route_preview_no_shape),
+                    Toast.LENGTH_SHORT
+                ).show()
+                closeLinePreviewAndRestoreCamera()
+                return@launch
+            }
+
+            val opColorHex = String.format(
+                Locale.US,
+                "#%06X",
+                0xFFFFFF and OperatorTheme.getOperatorColor(line.agencyName).toArgb()
+            )
+
+            map.getStyle { style ->
+                if (!style.isFullyLoaded) return@getStyle
+                clearPreviewedLineFromMap()
+
+                val linePoints = pathCoords.map { (lat, lon) -> Point.fromLngLat(lon, lat) }
+                val routeFeature = Feature.fromGeometry(LineString.fromLngLats(linePoints))
+                style.addSource(GeoJsonSource(PREVIEW_ROUTE_SOURCE_ID, routeFeature))
+
+                // קו דקיק בסגנון OsmAnd בתוך הכבישים ומתחת לשמות הרחובות
+                val routeLayer = LineLayer(PREVIEW_ROUTE_LAYER_ID, PREVIEW_ROUTE_SOURCE_ID).withProperties(
+                    lineColor(opColorHex),
+                    lineWidth(
+                        Expression.interpolate(
+                            Expression.linear(),
+                            Expression.zoom(),
+                            Expression.stop(10, 1.8f),
+                            Expression.stop(13, 2.2f),
+                            Expression.stop(16, 3.0f)
+                        )
+                    ),
+                    lineOpacity(0.88f),
+                    lineCap("round"),
+                    lineJoin("round")
+                )
+
+                val anchorLayerId = listOf(
+                    "street-labels",
+                    "omt-street-labels",
+                    "pm-street-labels",
+                    "transit-stops-clusters",
+                    "transit-stops-individual"
+                ).firstOrNull { style.getLayer(it) != null }
+
+                if (anchorLayerId != null) {
+                    style.addLayerBelow(routeLayer, anchorLayerId)
+                } else {
+                    style.addLayer(routeLayer)
+                }
+
+                val stopFeatures = routeStops.mapIndexedNotNull { idx, st ->
+                    val sLat = st.latitude ?: return@mapIndexedNotNull null
+                    val sLon = st.longitude ?: return@mapIndexedNotNull null
+                    val isCurrent = st.stopId == currentStopId
+                    val color = when {
+                        isCurrent -> "#F59E0B"
+                        idx == 0 -> "#2E7D32"
+                        idx == routeStops.lastIndex -> "#C62828"
+                        else -> "#FFFFFF"
+                    }
+                    val radius = when {
+                        isCurrent -> 7.0f
+                        idx == 0 || idx == routeStops.lastIndex -> 5.2f
+                        else -> 3.0f
+                    }
+                    val strokeColor = if (isCurrent || idx == 0 || idx == routeStops.lastIndex) {
+                        "#FFFFFF"
+                    } else {
+                        opColorHex
+                    }
+                    Feature.fromGeometry(Point.fromLngLat(sLon, sLat)).apply {
+                        addStringProperty("stop_color", color)
+                        addStringProperty("stop_stroke", strokeColor)
+                        addNumberProperty("stop_radius", radius)
+                    }
+                }
+
+                if (stopFeatures.isNotEmpty()) {
+                    style.addSource(
+                        GeoJsonSource(PREVIEW_STOPS_SOURCE_ID, FeatureCollection.fromFeatures(stopFeatures))
+                    )
+                    val stopsLayer = CircleLayer(PREVIEW_STOPS_LAYER_ID, PREVIEW_STOPS_SOURCE_ID).withProperties(
+                        circleColor(Expression.get("stop_color")),
+                        circleRadius(Expression.get("stop_radius")),
+                        circleStrokeColor(Expression.get("stop_stroke")),
+                        circleStrokeWidth(1.6f)
+                    )
+                    val stopsAnchor = listOf(
+                        "transit-stops-clusters",
+                        "transit-stops-individual"
+                    ).firstOrNull { style.getLayer(it) != null }
+                    if (stopsAnchor != null) {
+                        style.addLayerBelow(stopsLayer, stopsAnchor)
+                    } else {
+                        style.addLayer(stopsLayer)
+                    }
+                }
+
+                val boundsBuilder = LatLngBounds.Builder()
+                pathCoords.forEach { (lat, lon) -> boundsBuilder.include(LatLng(lat, lon)) }
+                try {
+                    map.easeCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 90), 800)
+                } catch (_: Exception) {
+                    val mid = pathCoords[pathCoords.size / 2]
+                    map.easeCamera(CameraUpdateFactory.newLatLngZoom(LatLng(mid.first, mid.second), 12.5))
+                }
+            }
+        }
     }
 
     fun animateCameraTo(lat: Double, lon: Double, zoom: Double) {
@@ -495,6 +901,9 @@ fun TransitMapScreen(
     }
 
     fun selectStopAndLoadLines(stop: SelectedTransitStop) {
+        clearPreviewedLineFromMap()
+        previewedLine = null
+        savedCameraBeforePreview = null
         pickedLocation = null
         updatePickedPinOnMap(null, null)
 
@@ -524,13 +933,15 @@ fun TransitMapScreen(
         }
     }
 
-    BackHandler(enabled = showCityJumpDialog || isSuggestionsOpen) {
-        if (showCityJumpDialog) {
-            showCityJumpDialog = false
-        } else if (isSuggestionsOpen) {
-            isSuggestionsOpen = false
-            focusManager.clearFocus()
-            keyboardController?.hide()
+    BackHandler(enabled = previewedLine != null || showCityJumpDialog || isSuggestionsOpen) {
+        when {
+            previewedLine != null -> closeLinePreviewAndRestoreCamera()
+            showCityJumpDialog -> showCityJumpDialog = false
+            isSuggestionsOpen -> {
+                isSuggestionsOpen = false
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
         }
     }
 
@@ -627,9 +1038,13 @@ fun TransitMapScreen(
         { map: MapLibreMap ->
             activeMap = map
             mapBearing = map.cameraPosition.bearing.toFloat()
+            mapZoom = map.cameraPosition.zoom
+            mapCenterLat = map.cameraPosition.target?.latitude ?: initialLatitude
 
             map.addOnCameraMoveListener {
                 mapBearing = map.cameraPosition.bearing.toFloat()
+                mapZoom = map.cameraPosition.zoom
+                map.cameraPosition.target?.latitude?.let { mapCenterLat = it }
             }
 
             map.getStyle { style ->
@@ -664,6 +1079,10 @@ fun TransitMapScreen(
                         val feature = features.firstOrNull()
 
                         if (feature == null) {
+                            if (previewedLine != null) {
+                                closeLinePreviewAndRestoreCamera()
+                                return@OnMapClickListener true
+                            }
                             selectedStop = null
                             showStopActions = false
                             selectedLines = emptyList()
@@ -716,6 +1135,9 @@ fun TransitMapScreen(
                         isSuggestionsOpen = false
                         focusManager.clearFocus()
                         keyboardController?.hide()
+                        clearPreviewedLineFromMap()
+                        previewedLine = null
+                        savedCameraBeforePreview = null
                         selectedStop = null
                         showStopActions = false
                         selectedLines = emptyList()
@@ -733,7 +1155,6 @@ fun TransitMapScreen(
 
                         val currentPendingOrigin = pendingOrigin
                         if (currentPendingOrigin != null && onPlanRouteWithEndpoints != null) {
-                            // הלחיצה הבאה אחרי בחירת המוצא מוגדרת אוטומטית כיעד ומעבירה לחישוב המסלול
                             coroutineScope.launch {
                                 val nearestLabel = withContext(Dispatchers.IO) {
                                     addressRepository.findNearestPlaceLabel(lat, lon)
@@ -863,12 +1284,18 @@ fun TransitMapScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "🏙️ ${city.name}",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CitiesIconGraphic(tint = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            text = city.name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
                                     Text(
                                         text = stringResource(R.string.ui_f25f78),
                                         fontSize = 12.sp,
@@ -904,7 +1331,19 @@ fun TransitMapScreen(
             onMapError = onError
         )
 
-        // פקדי מצפן, זום ומיקום צפים בצד המסך (מתחת לשכבת הצעות החיפוש כדי שלא יסתירו תוצאות)
+        // סרגל קנה מידה בסגנון OsmAnd בפינה התחתונה כשאין כרטיסייה פתוחה
+        if (selectedStop == null && pickedLocation == null && previewedLine == null) {
+            OsmAndScaleBar(
+                zoom = mapZoom,
+                latitude = mapCenterLat,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 14.dp, bottom = 16.dp)
+            )
+        }
+
+        // פקדי מצפן, זום ומיקום צפים בצד המסך בעיצוב אחיד ונקי
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -913,19 +1352,27 @@ fun TransitMapScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AnimatedVisibility(visible = abs(mapBearing) > 1.5f) {
-                FilledTonalIconButton(
+                Surface(
                     onClick = { resetNorthBearing() },
                     enabled = activeMap != null,
-                    modifier = Modifier.size(48.dp),
-                    shape = CircleShape
+                    modifier = Modifier.size(46.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    shadowElevation = 5.dp,
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
                 ) {
-                    CompassNeedleIcon(bearingDegrees = mapBearing)
+                    Box(contentAlignment = Alignment.Center) {
+                        CompassNeedleIcon(bearingDegrees = mapBearing)
+                    }
                 }
             }
 
             TransitMapControls(map = activeMap)
 
-            FilledTonalIconButton(
+            Surface(
                 onClick = {
                     if (!locationControl.hasLocationProvider()) {
                         Toast.makeText(
@@ -956,19 +1403,28 @@ fun TransitMapScreen(
                         }
                     }
                 },
-                modifier = Modifier.size(48.dp),
-                shape = CircleShape
+                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                shadowElevation = 5.dp,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
             ) {
-                Text("📍", fontSize = 20.sp)
+                Box(contentAlignment = Alignment.Center) {
+                    MyLocationIconGraphic(tint = MaterialTheme.colorScheme.primary)
+                }
             }
         }
 
-        // שורת חיפוש ישירה, כפתור מעבר לעיר וכפתור בית בראש המפה
+        // שורת חיפוש ישירה, כפתור 'ערים' בתוך שדה החיפוש, וכפתור 'בית' נפרד בראש המפה
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (showSearchBar) {
@@ -979,7 +1435,7 @@ fun TransitMapScreen(
                 ) {
                     Surface(
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(26.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                         shadowElevation = 6.dp,
                         border = BorderStroke(
@@ -990,14 +1446,11 @@ fun TransitMapScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "🔍",
-                                fontSize = 15.sp
-                            )
+                            SearchIconGraphic(tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
                             Box(
                                 modifier = Modifier
@@ -1060,7 +1513,7 @@ fun TransitMapScreen(
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
                                     },
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(28.dp)
                                 ) {
                                     Text("✕", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -1082,11 +1535,11 @@ fun TransitMapScreen(
                                 }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Text("🏙️", fontSize = 14.sp)
+                                    CitiesIconGraphic(tint = MaterialTheme.colorScheme.primary)
                                     Text(
                                         text = stringResource(R.string.map_cities_btn),
                                         fontSize = 12.sp,
@@ -1103,7 +1556,7 @@ fun TransitMapScreen(
                     if (onBack != null) {
                         Surface(
                             onClick = onBack,
-                            modifier = Modifier.size(42.dp),
+                            modifier = Modifier.size(44.dp),
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                             shadowElevation = 6.dp,
@@ -1125,6 +1578,63 @@ fun TransitMapScreen(
                     modifier = Modifier.align(Alignment.Start)
                 ) {
                     Text(stringResource(R.string.ui_b95e2a))
+                }
+            }
+
+            // באנר מצב תצוגת מסלול קו על המפה
+            previewedLine?.let { line ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                    shadowElevation = 5.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TransitLineBadge(
+                            lineNumber = line.lineNumber,
+                            agencyName = line.agencyName,
+                            routeType = line.routeType
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            if (isLoadingRoutePreview) {
+                                Text(
+                                    text = stringResource(R.string.map_route_preview_loading),
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    text = line.lineName.ifBlank {
+                                        stringResource(R.string.ui_e041ba, line.lineNumber)
+                                    },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (isLoadingRoutePreview) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                        TextButton(
+                            onClick = { closeLinePreviewAndRestoreCamera() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.map_route_preview_back_to_stop),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1184,7 +1694,7 @@ fun TransitMapScreen(
                         }
                     }
                 }
-            } else if (!isSuggestionsOpen && !topBannerMessage.isNullOrBlank()) {
+            } else if (!isSuggestionsOpen && previewedLine == null && !topBannerMessage.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
@@ -1250,12 +1760,6 @@ fun TransitMapScreen(
                                         )
                                     }
                                     items(addressResults) { addr ->
-                                        val icon = when (addr.kind) {
-                                            AddressSearchRepository.ResultKind.CITY,
-                                            AddressSearchRepository.ResultKind.PLACE -> "🏙️"
-                                            AddressSearchRepository.ResultKind.STREET -> "🛣️"
-                                            AddressSearchRepository.ResultKind.ADDRESS -> "📍"
-                                        }
                                         val zoom = when (addr.kind) {
                                             AddressSearchRepository.ResultKind.CITY -> 13.5
                                             AddressSearchRepository.ResultKind.PLACE -> 14.2
@@ -1269,6 +1773,9 @@ fun TransitMapScreen(
                                                     isSuggestionsOpen = false
                                                     focusManager.clearFocus()
                                                     keyboardController?.hide()
+                                                    clearPreviewedLineFromMap()
+                                                    previewedLine = null
+                                                    savedCameraBeforePreview = null
                                                     selectedStop = null
                                                     showStopActions = false
                                                     animateCameraTo(addr.latitude, addr.longitude, zoom)
@@ -1290,7 +1797,16 @@ fun TransitMapScreen(
                                                 .padding(vertical = 9.dp, horizontal = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(icon, fontSize = 18.sp)
+                                            if (addr.kind == AddressSearchRepository.ResultKind.CITY ||
+                                                addr.kind == AddressSearchRepository.ResultKind.PLACE
+                                            ) {
+                                                CitiesIconGraphic(tint = MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                MyLocationIconGraphic(
+                                                    tint = MaterialTheme.colorScheme.secondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
@@ -1347,7 +1863,7 @@ fun TransitMapScreen(
                                                 .padding(vertical = 9.dp, horizontal = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("🚏", fontSize = 18.sp)
+                                            StopMarkerBadgeGraphic(tint = MaterialTheme.colorScheme.primary)
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
@@ -1389,268 +1905,298 @@ fun TransitMapScreen(
             }
         }
 
-        // כרטיסיית תחנה תחתונה: תצוגה ראשונית קומפקטית (רשת מספרים) -> הרחבה ב"לפעולות נוספות"
-        selectedStop?.let { stop ->
-            val transitStop = TransitRepository.TransitStop(
-                stopId = stop.id,
-                name = stop.name,
-                latitude = stop.latitude,
-                longitude = stop.longitude,
-                stopCode = stop.stopCode
-            )
-            val isExpanded = showStopActions || pendingOrigin != null
+        // כרטיסיית תחנה תחתונה (מוסתרת זמנית בזמן הצגת מסלול קו על המפה, וחוזרת בלחיצת Back)
+        if (previewedLine == null) {
+            selectedStop?.let { stop ->
+                val transitStop = TransitRepository.TransitStop(
+                    stopId = stop.id,
+                    name = stop.name,
+                    latitude = stop.latitude,
+                    longitude = stop.longitude,
+                    stopCode = stop.stopCode
+                )
+                val isExpanded = showStopActions || pendingOrigin != null
 
-            Card(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                shape = RoundedCornerShape(18.dp),
-                elevation = CardDefaults.cardElevation(8.dp)
-            ) {
-                Column(
+                Card(
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
                         .fillMaxWidth()
-                        .clickable { showStopActions = !showStopActions }
-                        .padding(if (isExpanded) 16.dp else 12.dp)
+                        .padding(12.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    elevation = CardDefaults.cardElevation(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showStopActions = !showStopActions }
+                            .padding(
+                                start = if (isExpanded) 16.dp else 14.dp,
+                                end = if (isExpanded) 16.dp else 14.dp,
+                                top = 8.dp,
+                                bottom = if (isExpanded) 14.dp else 12.dp
+                            )
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stop.name,
-                                style = if (isExpanded) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = stringResource(R.string.ui_5d32ff, stop.stopCode),
-                                style = if (isExpanded) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                        // ידית גרירה עדינה בסגנון Bottom Sheet
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 8.dp)
+                                .width(36.dp)
+                                .height(4.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(2.dp)
+                                )
+                        )
 
-                        TextButton(
-                            onClick = {
-                                selectedStop = null
-                                showStopActions = false
-                                selectedLines = emptyList()
-                                linesError = null
-                                isLoadingLines = false
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Text(stringResource(R.string.ui_39d88b))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stop.name,
+                                    style = if (isExpanded) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.ui_5d32ff, stop.stopCode),
+                                    style = if (isExpanded) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    selectedStop = null
+                                    showStopActions = false
+                                    selectedLines = emptyList()
+                                    linesError = null
+                                    isLoadingLines = false
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(stringResource(R.string.ui_39d88b))
+                            }
                         }
-                    }
 
-                    if (!isExpanded) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        if (!isExpanded) {
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                        when {
-                            isLoadingLines -> {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                            when {
+                                isLoadingLines -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = stringResource(R.string.ui_b1ae2a),
+                                            modifier = Modifier.padding(start = 8.dp),
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
+                                }
+
+                                linesError != null -> {
                                     Text(
-                                        text = stringResource(R.string.ui_b1ae2a),
-                                        modifier = Modifier.padding(start = 8.dp),
+                                        text = linesError ?: "",
+                                        color = MaterialTheme.colorScheme.error,
                                         fontSize = 12.5.sp
                                     )
                                 }
-                            }
 
-                            linesError != null -> {
-                                Text(
-                                    text = linesError ?: "",
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontSize = 12.5.sp
-                                )
-                            }
+                                compactUniqueLines.isEmpty() -> {
+                                    Text(
+                                        text = stringResource(R.string.ui_0792d7),
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
 
-                            compactUniqueLineNumbers.isEmpty() -> {
-                                Text(
-                                    text = stringResource(R.string.ui_0792d7),
-                                    fontSize = 12.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            else -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 104.dp)
-                                        .verticalScroll(rememberScrollState())
-                                ) {
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                else -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 104.dp)
+                                            .verticalScroll(rememberScrollState())
                                     ) {
-                                        compactUniqueLineNumbers.forEach { lineNum ->
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                            ) {
-                                                Text(
-                                                    text = stringResource(R.string.ui_e041ba, lineNum),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            compactUniqueLines.forEach { lineItem ->
+                                                TransitLineBadge(
+                                                    lineNumber = lineItem.lineNumber,
+                                                    agencyName = lineItem.agencyName,
+                                                    routeType = lineItem.routeType
                                                 )
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                        Text(
-                            text = stringResource(R.string.map_more_actions),
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.ui_c7815a),
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                        )
-
-                        when {
-                            isLoadingLines -> {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                            Text(
+                                text = stringResource(R.string.map_more_actions),
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ui_c7815a),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                if (selectedLines.isNotEmpty()) {
                                     Text(
-                                        text = stringResource(R.string.ui_b1ae2a),
-                                        modifier = Modifier.padding(start = 10.dp),
+                                        text = stringResource(R.string.map_stop_tap_line_hint),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
+                            when {
+                                isLoadingLines -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                                        Text(
+                                            text = stringResource(R.string.ui_b1ae2a),
+                                            modifier = Modifier.padding(start = 10.dp),
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+
+                                linesError != null -> {
+                                    Text(
+                                        text = linesError ?: "",
+                                        color = MaterialTheme.colorScheme.error,
                                         fontSize = 13.sp
                                     )
                                 }
-                            }
 
-                            linesError != null -> {
-                                Text(
-                                    text = linesError ?: "",
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontSize = 13.sp
-                                )
-                            }
+                                selectedLines.isEmpty() -> {
+                                    Text(
+                                        text = stringResource(R.string.ui_0792d7),
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
 
-                            selectedLines.isEmpty() -> {
-                                Text(
-                                    text = stringResource(R.string.ui_0792d7),
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            else -> {
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 120.dp)
-                                ) {
-                                    items(
-                                        items = selectedLines,
-                                        key = { it.routeId }
-                                    ) { line ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { showStopActions = true }
-                                                .padding(vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                else -> {
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 148.dp)
+                                    ) {
+                                        items(
+                                            items = selectedLines,
+                                            key = { it.routeId }
+                                        ) { line ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { openLinePreviewOnMap(line) }
+                                                    .padding(vertical = 5.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = stringResource(R.string.ui_e041ba, line.lineNumber),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                TransitLineBadge(
+                                                    lineNumber = line.lineNumber,
+                                                    agencyName = line.agencyName,
+                                                    routeType = line.routeType
                                                 )
-                                            }
 
-                                            if (line.lineName.isNotBlank()) {
                                                 Text(
-                                                    text = line.lineName,
+                                                    text = line.lineName.ifBlank { line.agencyName },
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                Text(
+                                                    text = if (isRtl) "←" else "→",
+                                                    fontSize = 13.sp,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
                                                 )
                                             }
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                            )
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                            )
-
-                            if (pendingOrigin != null && onPlanRouteWithEndpoints != null) {
-                                Button(
-                                    onClick = { handleRouteToAction(transitStop) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Text(
-                                        stringResource(
-                                            R.string.map_set_dest_and_plan_from,
-                                            bidi(pendingOrigin!!.name)
-                                        )
-                                    )
-                                }
-                            }
-
-                            if (onOpenStopDetails != null) {
-                                Button(
-                                    onClick = { onOpenStopDetails(transitStop) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(20.dp)
-                                ) {
-                                    Text(stringResource(R.string.ui_a45d31))
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (onPlanRouteFrom != null || onPlanRouteWithEndpoints != null) {
-                                    RouteFromButton(
-                                        onClick = { handleRouteFromAction(transitStop) },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                )
+
+                                if (pendingOrigin != null && onPlanRouteWithEndpoints != null) {
+                                    Button(
+                                        onClick = { handleRouteToAction(transitStop) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(20.dp)
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                R.string.map_set_dest_and_plan_from,
+                                                bidi(pendingOrigin!!.name)
+                                            )
+                                        )
+                                    }
                                 }
 
-                                if (onPlanRouteTo != null && pendingOrigin == null) {
-                                    RouteToButton(
-                                        onClick = { handleRouteToAction(transitStop) },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                if (onOpenStopDetails != null) {
+                                    Button(
+                                        onClick = { onOpenStopDetails(transitStop) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(20.dp)
+                                    ) {
+                                        Text(stringResource(R.string.ui_a45d31))
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (onPlanRouteFrom != null || onPlanRouteWithEndpoints != null) {
+                                        RouteFromButton(
+                                            onClick = { handleRouteFromAction(transitStop) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+
+                                    if (onPlanRouteTo != null && pendingOrigin == null) {
+                                        RouteToButton(
+                                            onClick = { handleRouteToAction(transitStop) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1660,7 +2206,7 @@ fun TransitMapScreen(
         }
 
         // כרטיסיית נקודה שנבחרה בלחיצה ארוכה על המפה או מחיפוש כתובת
-        if (selectedStop == null) {
+        if (selectedStop == null && previewedLine == null) {
             pickedLocation?.let { picked ->
                 val pointAsStop = TransitRepository.TransitStop(
                     stopId = "coord:${picked.latitude},${picked.longitude}",
@@ -1673,9 +2219,12 @@ fun TransitMapScreen(
                 Card(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
                         .fillMaxWidth()
                         .padding(12.dp),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                     elevation = CardDefaults.cardElevation(8.dp)
                 ) {
                     Column(
@@ -1689,17 +2238,27 @@ fun TransitMapScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.Top
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "📍 ${picked.title}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MyLocationIconGraphic(
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Text(
-                                    text = picked.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = picked.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = picked.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
 
                             TextButton(
