@@ -1,6 +1,7 @@
 package il.co.israeltransit.offline.maps
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
@@ -28,9 +29,13 @@ class OfflineMapStorage(context: Context) {
         const val MAP_PACK_FILE_NAME = "israel-map-pack.zip"
         const val ADDRESSES_DB_NAME = "israel-addresses.sqlite"
         const val GRAPHHOPPER_DIR_NAME = "graphhopper-foot"
+        const val CUSTOM_MBTILES_FILE_NAME = "israel-custom-map.mbtiles"
+        const val CUSTOM_PMTILES_FILE_NAME = "israel-custom-map.pmtiles"
 
         private const val TEMP_FILE_NAME = "$MAP_FILE_NAME.importing"
         private const val BACKUP_FILE_NAME = "$MAP_FILE_NAME.previous"
+        private const val CUSTOM_TEMP_FILE_NAME = "israel-custom-map.importing"
+        private const val CUSTOM_BACKUP_FILE_NAME = "israel-custom-map.previous"
         private const val PACK_DOWNLOAD_TEMP = "israel-map-pack.download.tmp"
         private const val PACK_STAGING_DIR = "israel-map-pack.staging.tmp"
         private const val ADDRESSES_BACKUP_NAME = "$ADDRESSES_DB_NAME.previous"
@@ -92,6 +97,78 @@ class OfflineMapStorage(context: Context) {
         )
     }
 
+    fun getCustomMbtilesFile(): File {
+        return File(
+            transitStorage.getSelectedDirectory(),
+            CUSTOM_MBTILES_FILE_NAME
+        )
+    }
+
+    fun getCustomPmtilesFile(): File {
+        return File(
+            transitStorage.getSelectedDirectory(),
+            CUSTOM_PMTILES_FILE_NAME
+        )
+    }
+
+    fun getCustomMapFile(): File? {
+        if (transitStorage.hasUnavailableSelectedLocation()) {
+            return null
+        }
+
+        return try {
+            val mbtiles = getCustomMbtilesFile()
+            if (mbtiles.isFile && mbtiles.length() > 100L) {
+                return mbtiles
+            }
+            val pmtiles = getCustomPmtilesFile()
+            if (pmtiles.isFile && pmtiles.length() >= MINIMUM_HEADER_SIZE) {
+                return pmtiles
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getActiveMapFile(): File {
+        return getCustomMapFile() ?: getMapFile()
+    }
+
+    fun isCustomMapAvailable(): Boolean {
+        return getCustomMapFile() != null
+    }
+
+    fun isBaseMapAvailable(): Boolean {
+        if (transitStorage.hasUnavailableSelectedLocation()) {
+            return false
+        }
+
+        val file = getMapFile()
+
+        return try {
+            file.isFile && file.length() >= MINIMUM_HEADER_SIZE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getCustomMapSizeBytes(): Long {
+        return getCustomMapFile()?.length() ?: 0L
+    }
+
+    fun removeCustomMap(): Boolean = synchronized(importLock) {
+        if (transitStorage.hasUnavailableSelectedLocation()) {
+            return false
+        }
+        var ok = true
+        val mbtiles = getCustomMbtilesFile()
+        if (mbtiles.exists() && !mbtiles.delete()) ok = false
+        val pmtiles = getCustomPmtilesFile()
+        if (pmtiles.exists() && !pmtiles.delete()) ok = false
+        ok
+    }
+
     fun getAddressesFile(): File {
         return File(
             transitStorage.getSelectedDirectory(),
@@ -125,17 +202,7 @@ class OfflineMapStorage(context: Context) {
     }
 
     fun isMapAvailable(): Boolean {
-        if (transitStorage.hasUnavailableSelectedLocation()) {
-            return false
-        }
-
-        val file = getMapFile()
-
-        return try {
-            file.isFile && file.length() >= MINIMUM_HEADER_SIZE
-        } catch (_: Exception) {
-            false
-        }
+        return isCustomMapAvailable() || isBaseMapAvailable()
     }
 
     fun isAddressesAvailable(): Boolean {
@@ -239,6 +306,147 @@ class OfflineMapStorage(context: Context) {
         if (available < requiredBytes) {
             val needMb = (requiredBytes / (1024L * 1024L)).coerceAtLeast(1L)
             error(appContext.getString(R.string.db_insufficient_storage, needMb))
+        }
+    }
+
+    fun importCustomMap(
+        uri: Uri,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): ImportResult = synchronized(importLock) {
+        if (transitStorage.hasUnavailableSelectedLocation()) {
+            return failure(
+                appContext.getString(R.string.map_storage_unavailable_reconnect)
+            )
+        }
+
+        val directory = transitStorage.getSelectedDirectory()
+        val temporary = File(directory, CUSTOM_TEMP_FILE_NAME)
+        val backup = File(directory, CUSTOM_BACKUP_FILE_NAME)
+        val mbtilesTarget = getCustomMbtilesFile()
+        val pmtilesTarget = getCustomPmtilesFile()
+
+        return try {
+            if (!directory.exists() && !directory.mkdirs()) {
+                error(appContext.getString(R.string.map_cannot_create_dir))
+            }
+
+            if (!directory.isDirectory || !directory.canWrite()) {
+                error(appContext.getString(R.string.map_no_write_permission))
+            }
+
+            deleteRecursively(temporary)
+            deleteRecursively(backup)
+
+            val totalBytes = resolveUriSize(uri)
+            val minNeeded = if (totalBytes > 0L) totalBytes + 20L * 1024L * 1024L else 80L * 1024L * 1024L
+            checkAvailableSpace(directory, minNeeded)
+
+            onProgress?.invoke(0, appContext.getString(R.string.map_custom_reading))
+
+            val input = appContext.contentResolver.openInputStream(uri)
+                ?: error(appContext.getString(R.string.map_cannot_open_selected_file))
+
+            val countingInput = ProgressCountingInputStream(
+                input = input,
+                totalBytes = totalBytes,
+                phaseLabel = appContext.getString(R.string.map_custom_copying),
+                onProgress = onProgress
+            )
+
+            var isMbtiles = false
+            BufferedInputStream(countingInput, BUFFER_SIZE).use { buffered ->
+                PushbackInputStream(buffered, 16).use { pushback ->
+                    val header = ByteArray(16)
+                    var headerRead = 0
+                    while (headerRead < header.size) {
+                        val r = pushback.read(header, headerRead, header.size - headerRead)
+                        if (r <= 0) break
+                        headerRead += r
+                    }
+                    if (headerRead > 0) {
+                        pushback.unread(header, 0, headerRead)
+                    }
+
+                    require(headerRead >= 8) {
+                        appContext.getString(R.string.map_selected_file_empty_or_corrupt)
+                    }
+
+                    val sqliteMagic = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+                    val pmtilesMagic = "PMTiles".toByteArray(Charsets.US_ASCII)
+
+                    isMbtiles = headerRead == 16 && header.contentEquals(sqliteMagic)
+                    val isPmtiles = header.copyOfRange(0, 7).contentEquals(pmtilesMagic) &&
+                        (header[7].toInt() and 0xFF) == 3
+
+                    require(isMbtiles || isPmtiles) {
+                        appContext.getString(R.string.map_custom_unsupported_format)
+                    }
+
+                    BufferedOutputStream(FileOutputStream(temporary), BUFFER_SIZE).use { out ->
+                        pushback.copyTo(out, bufferSize = BUFFER_SIZE)
+                        out.flush()
+                    }
+                }
+            }
+
+            onProgress?.invoke(90, appContext.getString(R.string.map_custom_validating_progress))
+            if (isMbtiles) {
+                validateMbtiles(temporary)
+            } else {
+                validateArchive(temporary)
+            }
+
+            onProgress?.invoke(96, appContext.getString(R.string.map_custom_installing_progress))
+
+            val target = if (isMbtiles) mbtilesTarget else pmtilesTarget
+            val otherTarget = if (isMbtiles) pmtilesTarget else mbtilesTarget
+
+            var previousBackedUpFile: File? = null
+            val existingCurrent = if (target.exists()) target else if (otherTarget.exists()) otherTarget else null
+            if (existingCurrent != null) {
+                check(existingCurrent.renameTo(backup)) {
+                    appContext.getString(R.string.map_cannot_backup_existing)
+                }
+                previousBackedUpFile = existingCurrent
+            }
+
+            var installed = false
+            try {
+                check(temporary.renameTo(target)) {
+                    appContext.getString(R.string.map_cannot_install_new)
+                }
+                installed = true
+
+                if (isMbtiles) {
+                    validateMbtiles(target)
+                } else {
+                    validateArchive(target)
+                }
+
+                deleteRecursively(backup)
+            } catch (installEx: Exception) {
+                if (installed && target.exists()) {
+                    target.delete()
+                }
+                if (previousBackedUpFile != null && !previousBackedUpFile.exists() && backup.exists()) {
+                    backup.renameTo(previousBackedUpFile)
+                }
+                throw installEx
+            }
+
+            onProgress?.invoke(100, appContext.getString(R.string.map_custom_install_success_progress))
+            ImportResult(
+                true,
+                appContext.getString(R.string.map_custom_install_success_message)
+            )
+        } catch (exception: Exception) {
+            deleteRecursively(temporary)
+            failure(
+                appContext.getString(
+                    R.string.map_import_failed,
+                    exception.message ?: appContext.getString(R.string.common_unknown_error)
+                )
+            )
         }
     }
 
@@ -650,6 +858,48 @@ class OfflineMapStorage(context: Context) {
             }
 
             throw exception
+        }
+    }
+
+    private fun validateMbtiles(file: File) {
+        require(file.isFile && file.length() > 100L) {
+            appContext.getString(R.string.map_too_small_or_corrupt)
+        }
+
+        FileInputStream(file).use { input ->
+            val header = ByteArray(16)
+            require(input.read(header) == 16) {
+                appContext.getString(R.string.map_custom_invalid_mbtiles)
+            }
+            val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+            require(header.contentEquals(expected)) {
+                appContext.getString(R.string.map_custom_invalid_mbtiles)
+            }
+        }
+
+        val db = SQLiteDatabase.openDatabase(
+            file.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        )
+        try {
+            for (table in listOf("metadata", "tiles")) {
+                db.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE (type='table' OR type='view') AND name=?",
+                    arrayOf(table)
+                ).use { cursor ->
+                    require(cursor.moveToFirst()) {
+                        appContext.getString(R.string.map_custom_invalid_mbtiles)
+                    }
+                }
+            }
+            db.rawQuery("SELECT 1 FROM tiles LIMIT 1", null).use { cursor ->
+                require(cursor.moveToFirst()) {
+                    appContext.getString(R.string.map_custom_empty_mbtiles)
+                }
+            }
+        } finally {
+            db.close()
         }
     }
 
