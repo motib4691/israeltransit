@@ -30,6 +30,8 @@ class TransitStorageMigration(context: Context) {
     companion object {
         private const val DATABASE_NAME = "israel-transit.sqlite"
         private const val MAP_NAME = "israel-basemap.pmtiles"
+        private const val CUSTOM_MBTILES_NAME = "israel-custom-map.mbtiles"
+        private const val CUSTOM_PMTILES_NAME = "israel-custom-map.pmtiles"
         private const val ADDRESSES_NAME = "israel-addresses.sqlite"
         private const val GRAPHHOPPER_DIR_NAME = "graphhopper-foot"
         private const val EXTRA_SPACE = 50L * 1024L * 1024L
@@ -63,6 +65,12 @@ class TransitStorageMigration(context: Context) {
         val sourceMap = File(sourceDirectory, MAP_NAME)
         val targetMap = File(targetDirectory, MAP_NAME)
 
+        val sourceCustomMbtiles = File(sourceDirectory, CUSTOM_MBTILES_NAME)
+        val targetCustomMbtiles = File(targetDirectory, CUSTOM_MBTILES_NAME)
+
+        val sourceCustomPmtiles = File(sourceDirectory, CUSTOM_PMTILES_NAME)
+        val targetCustomPmtiles = File(targetDirectory, CUSTOM_PMTILES_NAME)
+
         val sourceAddresses = File(sourceDirectory, ADDRESSES_NAME)
         val targetAddresses = File(targetDirectory, ADDRESSES_NAME)
 
@@ -70,10 +78,16 @@ class TransitStorageMigration(context: Context) {
 
         val databaseExists = sourceDatabase.isFile
         val mapExists = sourceMap.isFile
+        val customMbtilesExists = sourceCustomMbtiles.isFile
+        val customPmtilesExists = sourceCustomPmtiles.isFile
         val addressesExists = sourceAddresses.isFile
         val graphHopperExists = sourceGraphHopper.isDirectory && !(sourceGraphHopper.listFiles().isNullOrEmpty())
 
-        if (!databaseExists && !targetDatabase.isFile && !mapExists && !targetMap.isFile) {
+        if (!databaseExists && !targetDatabase.isFile &&
+            !mapExists && !targetMap.isFile &&
+            !customMbtilesExists && !targetCustomMbtiles.isFile &&
+            !customPmtilesExists && !targetCustomPmtiles.isFile
+        ) {
             return failure(appContext.getString(R.string.migration_no_valid_files_to_move))
         }
 
@@ -94,6 +108,18 @@ class TransitStorageMigration(context: Context) {
                 validatePmtiles(sourceMap)
             } else if (targetMap.exists()) {
                 validatePmtiles(targetMap)
+            }
+
+            if (customMbtilesExists) {
+                validateMbtiles(sourceCustomMbtiles)
+            } else if (targetCustomMbtiles.exists()) {
+                validateMbtiles(targetCustomMbtiles)
+            }
+
+            if (customPmtilesExists) {
+                validateCustomPmtiles(sourceCustomPmtiles)
+            } else if (targetCustomPmtiles.exists()) {
+                validateCustomPmtiles(targetCustomPmtiles)
             }
 
             if (addressesExists) {
@@ -123,6 +149,24 @@ class TransitStorageMigration(context: Context) {
                     targetMap,
                     isDirectory = false,
                     ::validatePmtiles
+                )
+            }
+
+            if (customMbtilesExists) {
+                assets += createAsset(
+                    sourceCustomMbtiles,
+                    targetCustomMbtiles,
+                    isDirectory = false,
+                    ::validateMbtiles
+                )
+            }
+
+            if (customPmtilesExists) {
+                assets += createAsset(
+                    sourceCustomPmtiles,
+                    targetCustomPmtiles,
+                    isDirectory = false,
+                    ::validateCustomPmtiles
                 )
             }
 
@@ -455,6 +499,70 @@ class TransitStorageMigration(context: Context) {
             }
         } finally {
             database.close()
+        }
+    }
+
+    private fun validateMbtiles(file: File) {
+        require(file.isFile && file.length() > 100L) {
+            appContext.getString(R.string.migration_map_missing)
+        }
+
+        FileInputStream(file).use { input ->
+            val header = ByteArray(16)
+            require(input.read(header) == 16) {
+                appContext.getString(R.string.map_custom_invalid_mbtiles)
+            }
+            val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+            require(header.contentEquals(expected)) {
+                appContext.getString(R.string.map_custom_invalid_mbtiles)
+            }
+        }
+
+        val database = SQLiteDatabase.openDatabase(
+            file.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        )
+        try {
+            for (table in listOf("metadata", "tiles")) {
+                database.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE (type='table' OR type='view') AND name=?",
+                    arrayOf(table)
+                ).use { cursor ->
+                    require(cursor.moveToFirst()) {
+                        appContext.getString(R.string.map_custom_invalid_mbtiles)
+                    }
+                }
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun validateCustomPmtiles(file: File) {
+        require(file.isFile && file.length() >= 127L) {
+            appContext.getString(R.string.migration_map_missing)
+        }
+
+        FileInputStream(file).use { input ->
+            val header = ByteArray(127)
+            var offset = 0
+            while (offset < header.size) {
+                val count = input.read(header, offset, header.size - offset)
+                require(count > 0) {
+                    appContext.getString(R.string.migration_map_incomplete_header)
+                }
+                offset += count
+            }
+
+            val magic = "PMTiles".toByteArray(Charsets.US_ASCII)
+            require(header.copyOfRange(0, 7).contentEquals(magic)) {
+                appContext.getString(R.string.migration_not_pmtiles)
+            }
+
+            require(header[7].toInt() and 0xFF == 3) {
+                appContext.getString(R.string.migration_pmtiles_unsupported_version)
+            }
         }
     }
 
