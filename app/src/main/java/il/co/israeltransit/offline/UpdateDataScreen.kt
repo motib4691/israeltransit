@@ -163,6 +163,36 @@ private object UpdateDataCoordinator {
         }
     }
 
+    fun startCustomMapFileImport(appContext: Context, uri: Uri) {
+        if (busy) return
+        busy = true
+        progressPercent = 0
+        statusMessage = appContext.getString(R.string.map_custom_reading)
+
+        val mapStorage = OfflineMapStorage(appContext)
+        scope.launch {
+            val result = mapStorage.importCustomMap(uri) { pct, msg -> postProgress(pct, msg) }
+            withContext(Dispatchers.Main) {
+                busy = false
+                progressPercent = -1
+                statusMessage = result.message
+                refreshVersion++
+            }
+        }
+    }
+
+    fun removeCustomMap(appContext: Context) {
+        if (busy) return
+        val mapStorage = OfflineMapStorage(appContext)
+        val removed = mapStorage.removeCustomMap()
+        statusMessage = if (removed) {
+            appContext.getString(R.string.update_custom_map_removed)
+        } else {
+            appContext.getString(R.string.update_custom_map_remove_failed)
+        }
+        refreshVersion++
+    }
+
     fun startOnlineImport(
         appContext: Context,
         doTransit: Boolean,
@@ -363,6 +393,10 @@ fun UpdateDataScreen(
     }
     val databaseAvailable = remember(refreshVersion) { database.isDatabaseAvailable() }
     val mapAvailable = remember(refreshVersion) { mapStorage.isMapAvailable() }
+    val baseMapAvailable = remember(refreshVersion) { mapStorage.isBaseMapAvailable() }
+    val customMapAvailable = remember(refreshVersion) { mapStorage.isCustomMapAvailable() }
+    val customMapFile = remember(refreshVersion) { mapStorage.getCustomMapFile() }
+    val customMapSizeBytes = remember(refreshVersion) { mapStorage.getCustomMapSizeBytes() }
     val addressesAvailable = remember(refreshVersion) { mapStorage.isAddressesAvailable() }
     val walkingGraphAvailable = remember(refreshVersion) { mapStorage.isWalkingGraphAvailable() }
     val lastUpdate = remember(refreshVersion) { database.getLastUpdateDate() }
@@ -397,6 +431,12 @@ fun UpdateDataScreen(
     val mapFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
             UpdateDataCoordinator.startMapFileImport(appContext, uri)
+        }
+    }
+
+    val customMapFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !busy) {
+            UpdateDataCoordinator.startCustomMapFileImport(appContext, uri)
         }
     }
 
@@ -798,7 +838,7 @@ fun UpdateDataScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.ui_25d00a), fontWeight = FontWeight.Bold)
 
-                if (mapAvailable) {
+                if (baseMapAvailable) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -853,6 +893,90 @@ fun UpdateDataScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.ui_a8b1b4))
+                }
+            }
+        }
+
+        // כרטיס מפה חיצונית עצמאית (MBTiles / PMTiles) — אינה פוגעת בכתובות או בניווט ההליכה
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+            elevation = CardDefaults.cardElevation(2.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.update_custom_map_title), fontWeight = FontWeight.Bold)
+
+                Text(
+                    text = stringResource(R.string.update_custom_map_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (customMapAvailable) {
+                    val formatLabel = if (customMapFile?.name?.endsWith(".mbtiles", ignoreCase = true) == true) {
+                        "MBTiles"
+                    } else {
+                        "PMTiles"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.update_custom_map_active_format, formatLabel),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (customMapSizeBytes > 0L) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = formatDiskSize(customMapSizeBytes),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (baseMapAvailable) {
+                        Text(
+                            text = stringResource(R.string.update_custom_map_base_preserved),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = { launchFilePickerSafely { customMapFilePicker.launch(arrayOf("*/*")) } },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.update_custom_map_import_btn))
+                }
+
+                if (customMapAvailable) {
+                    OutlinedButton(
+                        onClick = { UpdateDataCoordinator.removeCustomMap(appContext) },
+                        enabled = !busy,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.update_custom_map_remove_btn))
+                    }
                 }
             }
         }
