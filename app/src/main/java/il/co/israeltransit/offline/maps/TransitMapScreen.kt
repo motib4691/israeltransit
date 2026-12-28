@@ -738,11 +738,7 @@ fun TransitMapScreen(
                 return@launch
             }
 
-            val opColorHex = String.format(
-                Locale.US,
-                "#%06X",
-                0xFFFFFF and OperatorTheme.getOperatorColor(line.agencyName).toArgb()
-            )
+            val routeRedHex = "#D50000"
 
             map.getStyle { style ->
                 if (!style.isFullyLoaded) return@getStyle
@@ -752,19 +748,19 @@ fun TransitMapScreen(
                 val routeFeature = Feature.fromGeometry(LineString.fromLngLats(linePoints))
                 style.addSource(GeoJsonSource(PREVIEW_ROUTE_SOURCE_ID, routeFeature))
 
-                // קו דקיק בסגנון OsmAnd בתוך הכבישים ומתחת לשמות הרחובות
+                // קו דקיק בצבע אדום חזק בסגנון OsmAnd בתוך הכבישים ומתחת לשמות הרחובות
                 val routeLayer = LineLayer(PREVIEW_ROUTE_LAYER_ID, PREVIEW_ROUTE_SOURCE_ID).withProperties(
-                    lineColor(opColorHex),
+                    lineColor(routeRedHex),
                     lineWidth(
                         Expression.interpolate(
                             Expression.linear(),
                             Expression.zoom(),
                             Expression.stop(10, 1.8f),
-                            Expression.stop(13, 2.2f),
-                            Expression.stop(16, 3.0f)
+                            Expression.stop(13, 2.3f),
+                            Expression.stop(16, 3.1f)
                         )
                     ),
-                    lineOpacity(0.88f),
+                    lineOpacity(0.95f),
                     lineCap("round"),
                     lineJoin("round")
                 )
@@ -788,20 +784,20 @@ fun TransitMapScreen(
                     val sLon = st.longitude ?: return@mapIndexedNotNull null
                     val isCurrent = st.stopId == currentStopId
                     val color = when {
-                        isCurrent -> "#F59E0B"
+                        isCurrent -> "#FF6D00"
                         idx == 0 -> "#2E7D32"
-                        idx == routeStops.lastIndex -> "#C62828"
+                        idx == routeStops.lastIndex -> "#B71C1C"
                         else -> "#FFFFFF"
                     }
                     val radius = when {
-                        isCurrent -> 7.0f
-                        idx == 0 || idx == routeStops.lastIndex -> 5.2f
-                        else -> 3.0f
+                        isCurrent -> 8.5f
+                        idx == 0 || idx == routeStops.lastIndex -> 7.0f
+                        else -> 4.8f
                     }
                     val strokeColor = if (isCurrent || idx == 0 || idx == routeStops.lastIndex) {
                         "#FFFFFF"
                     } else {
-                        opColorHex
+                        routeRedHex
                     }
                     Feature.fromGeometry(Point.fromLngLat(sLon, sLat)).apply {
                         addStringProperty("stop_color", color)
@@ -818,14 +814,11 @@ fun TransitMapScreen(
                         circleColor(Expression.get("stop_color")),
                         circleRadius(Expression.get("stop_radius")),
                         circleStrokeColor(Expression.get("stop_stroke")),
-                        circleStrokeWidth(1.6f)
+                        circleStrokeWidth(2.4f)
                     )
-                    val stopsAnchor = listOf(
-                        "transit-stops-clusters",
-                        "transit-stops-individual"
-                    ).firstOrNull { style.getLayer(it) != null }
-                    if (stopsAnchor != null) {
-                        style.addLayerBelow(stopsLayer, stopsAnchor)
+                    // הצגת תחנות הקו מעל אייקוני התחנות הרגילות (ומתחת לשמות התחנות) כדי שייבלטו ויוצגו בצורה שונה
+                    if (style.getLayer("transit-stops-labels") != null) {
+                        style.addLayerBelow(stopsLayer, "transit-stops-labels")
                     } else {
                         style.addLayer(stopsLayer)
                     }
@@ -2024,18 +2017,19 @@ fun TransitMapScreen(
                                             .verticalScroll(rememberScrollState())
                                     ) {
                                         FlowRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            compactUniqueLines.forEach { lineItem ->
-                                                TransitLineBadge(
-                                                    lineNumber = lineItem.lineNumber,
-                                                    agencyName = lineItem.agencyName,
-                                                    routeType = lineItem.routeType
-                                                )
-                                            }
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        compactUniqueLines.forEach { lineItem ->
+                                            TransitLineBadge(
+                                                lineNumber = lineItem.lineNumber,
+                                                agencyName = lineItem.agencyName,
+                                                routeType = lineItem.routeType,
+                                                modifier = Modifier.clickable { openLinePreviewOnMap(lineItem) }
+                                            )
                                         }
+                                    }
                                     }
                                 }
                             }
