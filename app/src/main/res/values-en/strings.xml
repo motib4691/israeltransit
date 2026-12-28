@@ -774,4 +774,29 @@
         <item quantity="one">No suitable route found at the requested time (up to 1 transfer).</item>
         <item quantity="other">No suitable route found at the requested time (up to %1$d transfers).</item>
     </plurals>
+    <!-- External custom map, scale bar & route preview -->
+    <string name="map_custom_unsupported_format">The selected file is not a valid MBTiles or PMTiles map</string>
+    <string name="map_custom_invalid_mbtiles">The MBTiles file is invalid or missing required map tables</string>
+    <string name="map_custom_empty_mbtiles">The MBTiles file does not contain any map tiles</string>
+    <string name="map_custom_reading">Reading external map file...</string>
+    <string name="map_custom_copying">Copying external map</string>
+    <string name="map_custom_validating_progress">Validating external map... (90%%)</string>
+    <string name="map_custom_installing_progress">Installing external map... (96%%)</string>
+    <string name="map_custom_install_success_progress">External map installed successfully! (100%%)</string>
+    <string name="map_custom_install_success_message">External map installed! Address search and walking navigation were preserved.</string>
+    <string name="update_custom_map_removed">External map removed. Reverted to the standard offline map.</string>
+    <string name="update_custom_map_remove_failed">Could not remove the external map file.</string>
+    <string name="update_custom_map_title">Custom External Map (Optional)</string>
+    <string name="update_custom_map_desc">Import an independent OpenStreetMap file in MBTiles (.mbtiles) or PMTiles (.pmtiles) format. It replaces only the visual map layer while keeping address search and walking navigation intact.</string>
+    <string name="update_custom_map_active_format">Active external map installed (%1$s)</string>
+    <string name="update_custom_map_base_preserved">The standard offline map is preserved and can be restored anytime.</string>
+    <string name="update_custom_map_import_btn">Import external map file (.mbtiles / .pmtiles)</string>
+    <string name="update_custom_map_remove_btn">Remove external map (restore standard map)</string>
+    <string name="map_scale_meters">%1$d m</string>
+    <string name="map_scale_km">%1$s km</string>
+    <string name="map_route_preview_loading">Loading route path...</string>
+    <string name="map_route_preview_open_details">Line info</string>
+    <string name="map_route_preview_back_to_stop">Back to stop</string>
+    <string name="map_route_preview_no_shape">No route geometry found for this line</string>
+    <string name="map_stop_tap_line_hint">Tap a line to show its route on the map</string>
 </resources>
