@@ -6,6 +6,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.isSystemInDarkTheme
+import il.co.israeltransit.offline.AppThemeMode
+import il.co.israeltransit.offline.TransitSettings
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -33,6 +36,14 @@ fun OfflineMapView(
 ) {
     val context = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
+    val systemDark = isSystemInDarkTheme()
+    val isDarkMap = remember(context, systemDark) {
+        when (TransitSettings(context).themeMode) {
+            AppThemeMode.SYSTEM -> systemDark
+            AppThemeMode.LIGHT -> false
+            AppThemeMode.DARK -> true
+        }
+    }
 
     val currentFile = rememberUpdatedState(pmtilesFile)
     val currentLatitude = rememberUpdatedState(initialLatitude)
@@ -130,7 +141,7 @@ fun OfflineMapView(
                 }
 
                 try {
-                    val styleJson = OfflineMapStyle.create(file)
+                    val styleJson = OfflineMapStyle.create(file, isDark = isDarkMap)
 
                     map.setStyle(
                         Style.Builder().fromJson(styleJson)
