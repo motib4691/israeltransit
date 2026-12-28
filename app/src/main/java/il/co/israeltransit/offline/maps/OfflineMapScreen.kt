@@ -191,7 +191,7 @@ fun OfflineMapScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         TransitMapScreen(
-            pmtilesFile = mapStorage.getMapFile(),
+            pmtilesFile = mapStorage.getActiveMapFile(),
             modifier = Modifier.fillMaxSize(),
             initialLatitude = initialLat,
             initialLongitude = initialLon,
