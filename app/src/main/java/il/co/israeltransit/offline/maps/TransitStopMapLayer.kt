@@ -6,11 +6,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import com.google.gson.JsonObject
 import il.co.israeltransit.offline.R
 import il.co.israeltransit.offline.database.TransitDatabase
+import il.co.israeltransit.offline.database.TransitRepository
+import org.json.JSONArray
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
@@ -43,8 +46,11 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
 
 object TransitStopMapLayer {
 
@@ -54,6 +60,9 @@ object TransitStopMapLayer {
     private const val STOP_LAYER_ID = "transit-stops-individual"
     private const val STOP_LABEL_LAYER_ID = "transit-stops-labels"
     private const val BUS_ICON_ID = "transit-bus-icon"
+    private const val RAIL_ICON_ID = "transit-rail-icon"
+    private const val LIGHT_RAIL_ICON_ID = "transit-light-rail-icon"
+    private const val SAVED_ICON_ID = "transit-saved-icon"
     private const val FONT_STACK = "Noto Sans Regular"
 
     private const val MAX_CLUSTER_ZOOM = 13
@@ -93,9 +102,17 @@ object TransitStopMapLayer {
                 return
             }
 
-            // הוספת אייקון אוטובוס מעוצב ישירות ל-Style של המפה
             if (style.getImage(BUS_ICON_ID) == null) {
                 style.addImage(BUS_ICON_ID, createBusStopBitmap(appContext))
+            }
+            if (style.getImage(RAIL_ICON_ID) == null) {
+                style.addImage(RAIL_ICON_ID, createRailStopBitmap(appContext))
+            }
+            if (style.getImage(LIGHT_RAIL_ICON_ID) == null) {
+                style.addImage(LIGHT_RAIL_ICON_ID, createLightRailStopBitmap(appContext))
+            }
+            if (style.getImage(SAVED_ICON_ID) == null) {
+                style.addImage(SAVED_ICON_ID, createSavedStopBitmap(appContext))
             }
 
             if (style.getSource(SOURCE_ID) == null) {
@@ -111,7 +128,6 @@ object TransitStopMapLayer {
 
             onComplete(0)
 
-            // רענון מיידי עם גיבוי למרכז המצלמה
             refreshViewport(
                 context = appContext,
                 style = style,
@@ -119,7 +135,6 @@ object TransitStopMapLayer {
                 onError = onError
             )
 
-            // רענון נוסף קצר לאחר השלמת ה-Layout של המסך
             mainHandler.postDelayed({
                 if (style.isFullyLoaded) {
                     refreshViewport(
@@ -135,46 +150,147 @@ object TransitStopMapLayer {
         }
     }
 
-    private fun createBusStopBitmap(context: Context): Bitmap {
+    private fun createCircleBaseBitmap(
+        context: Context,
+        fillHex: String
+    ): Triple<Bitmap, Canvas, Float> {
         val density = context.resources.displayMetrics.density
         val size = (24 * density).toInt().coerceAtLeast(44)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        // רקע מעגלי כחול-תחבורה
-        paint.color = Color.parseColor("#1769AA")
         val radius = size / 2f
+        paint.color = Color.parseColor(fillHex)
         canvas.drawCircle(radius, radius, radius - 1.5f * density, paint)
 
-        // מסגרת לבנה עדינה
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f * density
         paint.color = Color.WHITE
         canvas.drawCircle(radius, radius, radius - 1.5f * density, paint)
 
-        // ציור סילואט אוטובוס לבן
+        return Triple(bitmap, canvas, density)
+    }
+
+    private fun createBusStopBitmap(context: Context): Bitmap {
+        val (bitmap, canvas, density) = createCircleBaseBitmap(context, "#1769AA")
+        val size = bitmap.width
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
         paint.style = Paint.Style.FILL
         paint.color = Color.WHITE
-        val busLeft = size * 0.28f
-        val busTop = size * 0.24f
-        val busRight = size * 0.72f
-        val busBottom = size * 0.72f
-        val corner = 2.5f * density
-        canvas.drawRoundRect(busLeft, busTop, busRight, busBottom, corner, corner, paint)
+        canvas.drawRoundRect(
+            size * 0.28f, size * 0.24f, size * 0.72f, size * 0.72f,
+            2.5f * density, 2.5f * density, paint
+        )
 
-        // שמשה כחולה
         paint.color = Color.parseColor("#1769AA")
-        val wLeft = size * 0.34f
-        val wTop = size * 0.30f
-        val wRight = size * 0.66f
-        val wBottom = size * 0.46f
-        canvas.drawRoundRect(wLeft, wTop, wRight, wBottom, 1.2f * density, 1.2f * density, paint)
+        canvas.drawRoundRect(
+            size * 0.34f, size * 0.30f, size * 0.66f, size * 0.46f,
+            1.2f * density, 1.2f * density, paint
+        )
 
-        // גלגלים
         paint.color = Color.WHITE
         canvas.drawCircle(size * 0.37f, size * 0.76f, 1.8f * density, paint)
         canvas.drawCircle(size * 0.63f, size * 0.76f, 1.8f * density, paint)
+
+        return bitmap
+    }
+
+    private fun createRailStopBitmap(context: Context): Bitmap {
+        val (bitmap, canvas, density) = createCircleBaseBitmap(context, "#01579B")
+        val size = bitmap.width
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        // גוף קטר רכבת
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        canvas.drawRoundRect(
+            size * 0.30f, size * 0.20f, size * 0.70f, size * 0.68f,
+            3f * density, 3f * density, paint
+        )
+
+        // חלון קדמי
+        paint.color = Color.parseColor("#01579B")
+        canvas.drawRoundRect(
+            size * 0.35f, size * 0.27f, size * 0.65f, size * 0.43f,
+            1.2f * density, 1.2f * density, paint
+        )
+
+        // פנסים
+        paint.color = Color.parseColor("#01579B")
+        canvas.drawCircle(size * 0.38f, size * 0.57f, 1.5f * density, paint)
+        canvas.drawCircle(size * 0.62f, size * 0.57f, 1.5f * density, paint)
+
+        // פסי מסילה מתחת לקטר
+        paint.color = Color.WHITE
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.6f * density
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(size * 0.37f, size * 0.69f, size * 0.28f, size * 0.80f, paint)
+        canvas.drawLine(size * 0.63f, size * 0.69f, size * 0.72f, size * 0.80f, paint)
+
+        return bitmap
+    }
+
+    private fun createLightRailStopBitmap(context: Context): Bitmap {
+        val (bitmap, canvas, density) = createCircleBaseBitmap(context, "#7E57C2")
+        val size = bitmap.width
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        // פנטוגרף עליון של רק"ל
+        paint.color = Color.WHITE
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.4f * density
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(size * 0.40f, size * 0.17f, size * 0.60f, size * 0.17f, paint)
+        canvas.drawLine(size * 0.50f, size * 0.17f, size * 0.50f, size * 0.25f, paint)
+
+        // גוף הקרונית
+        paint.style = Paint.Style.FILL
+        canvas.drawRoundRect(
+            size * 0.30f, size * 0.25f, size * 0.70f, size * 0.72f,
+            3f * density, 3f * density, paint
+        )
+
+        // שמשה
+        paint.color = Color.parseColor("#7E57C2")
+        canvas.drawRoundRect(
+            size * 0.35f, size * 0.31f, size * 0.65f, size * 0.49f,
+            1.2f * density, 1.2f * density, paint
+        )
+
+        // גלגלים
+        paint.color = Color.WHITE
+        canvas.drawCircle(size * 0.39f, size * 0.77f, 1.7f * density, paint)
+        canvas.drawCircle(size * 0.61f, size * 0.77f, 1.7f * density, paint)
+
+        return bitmap
+    }
+
+    private fun createSavedStopBitmap(context: Context): Bitmap {
+        val (bitmap, canvas, _) = createCircleBaseBitmap(context, "#D97706")
+        val size = bitmap.width
+        val cx = size / 2f
+        val cy = size / 2f
+        val outerR = size * 0.28f
+        val innerR = size * 0.12f
+
+        val path = Path()
+        for (i in 0 until 10) {
+            val angle = -PI / 2.0 + i * (PI / 5.0)
+            val r = if (i % 2 == 0) outerR else innerR
+            val x = cx + (r * cos(angle)).toFloat()
+            val y = cy + (r * sin(angle)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+        canvas.drawPath(path, paint)
 
         return bitmap
     }
@@ -229,7 +345,6 @@ object TransitStopMapLayer {
             val visibleBounds = map.projection.visibleRegion.latLngBounds
             val target = map.cameraPosition.target
 
-            // אם המסך טרם רונדר ואין גבולות תקינים – נשתמש במרכז המצלמה עם רדיוס ביטחון
             if (visibleBounds.latitudeNorth == visibleBounds.latitudeSouth ||
                 visibleBounds.latitudeNorth == 0.0
             ) {
@@ -328,6 +443,22 @@ object TransitStopMapLayer {
         )
     }
 
+    private fun loadSavedStopIds(context: Context): Set<String> {
+        return try {
+            val json = context.getSharedPreferences("saved_transit_stops", Context.MODE_PRIVATE)
+                .getString("stops", "[]") ?: "[]"
+            val array = JSONArray(json)
+            HashSet<String>(array.length() * 2).apply {
+                for (i in 0 until array.length()) {
+                    val sId = array.optJSONObject(i)?.optString("stopId")
+                    if (!sId.isNullOrBlank()) add(sId)
+                }
+            }
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
     private fun loadStopFeatures(
         context: Context,
         bounds: ViewBounds,
@@ -337,7 +468,18 @@ object TransitStopMapLayer {
         val databaseProvider = TransitDatabase(context)
         val database: SQLiteDatabase = databaseProvider.openReadOnly() ?: return emptyList()
 
-        return database.use { db ->
+        data class RawStopRow(
+            val stopId: String,
+            val stopCode: String,
+            val stopName: String,
+            val latitude: Double,
+            val longitude: Double
+        )
+
+        val rows = ArrayList<RawStopRow>()
+        val stopIds = ArrayList<String>()
+
+        database.use { db ->
             val longitudeCondition = if (bounds.west <= bounds.east) {
                 "stop_lon BETWEEN ? AND ?"
             } else {
@@ -374,10 +516,8 @@ object TransitStopMapLayer {
                 val latCol = cursor.getColumnIndexOrThrow("stop_lat")
                 val lonCol = cursor.getColumnIndexOrThrow("stop_lon")
 
-                val features = ArrayList<Feature>()
-
                 while (cursor.moveToNext()) {
-                    if (sequence.get() != requestId) return@use null
+                    if (sequence.get() != requestId) return null
 
                     if (cursor.isNull(latCol) || cursor.isNull(lonCol)) continue
 
@@ -392,23 +532,43 @@ object TransitStopMapLayer {
                     val stopCode = cursor.getString(stopCodeCol) ?: stopId
                     val stopName = cursor.getString(stopNameCol) ?: ""
 
-                    val properties = JsonObject().apply {
-                        addProperty("stop_id", stopId)
-                        addProperty("stop_code", stopCode)
-                        addProperty("stop_name", stopName)
-                    }
-
-                    features.add(
-                        Feature.fromGeometry(
-                            Point.fromLngLat(longitude, latitude),
-                            properties
-                        )
-                    )
+                    rows.add(RawStopRow(stopId, stopCode, stopName, latitude, longitude))
+                    stopIds.add(stopId)
                 }
-
-                features
             }
         }
+
+        if (rows.isEmpty()) return emptyList()
+        if (sequence.get() != requestId) return null
+
+        val repository = TransitRepository(databaseProvider)
+        val kindsMap = repository.getTransportKindsForStopIds(stopIds)
+        val savedIds = loadSavedStopIds(context)
+
+        val features = ArrayList<Feature>(rows.size)
+        for (row in rows) {
+            if (sequence.get() != requestId) return null
+            val iconId = when {
+                row.stopId in savedIds -> SAVED_ICON_ID
+                kindsMap[row.stopId] == TransitRepository.StopTransportKind.RAIL -> RAIL_ICON_ID
+                kindsMap[row.stopId] == TransitRepository.StopTransportKind.LIGHT_RAIL -> LIGHT_RAIL_ICON_ID
+                else -> BUS_ICON_ID
+            }
+            val properties = JsonObject().apply {
+                addProperty("stop_id", row.stopId)
+                addProperty("stop_code", row.stopCode)
+                addProperty("stop_name", row.stopName)
+                addProperty("stop_icon", iconId)
+            }
+            features.add(
+                Feature.fromGeometry(
+                    Point.fromLngLat(row.longitude, row.latitude),
+                    properties
+                )
+            )
+        }
+
+        return features
     }
 
     private fun installLayers(context: Context, style: Style) {
@@ -465,7 +625,7 @@ object TransitStopMapLayer {
         ).withFilter(
             Expression.not(Expression.has("point_count"))
         ).withProperties(
-            iconImage(BUS_ICON_ID),
+            iconImage(Expression.get("stop_icon")),
             iconSize(0.95f),
             iconAllowOverlap(true),
             iconIgnorePlacement(true)
