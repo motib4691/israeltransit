@@ -775,4 +775,29 @@
         <item quantity="one">לא נמצא מסלול מתאים במועד המבוקש (עד החלפה אחת).</item>
         <item quantity="other">לא נמצא מסלול מתאים במועד המבוקש (עד %1$d החלפות).</item>
     </plurals>
+    <!-- מפה חיצונית, סרגל קנה מידה והצגת מסלול קו במפה -->
+    <string name="map_custom_unsupported_format">הקובץ אינו מפה תקינה בפורמט MBTiles או PMTiles</string>
+    <string name="map_custom_invalid_mbtiles">קובץ ה-MBTiles אינו תקין או שחסרות בו טבלאות מפה</string>
+    <string name="map_custom_empty_mbtiles">קובץ ה-MBTiles אינו מכיל אריחי מפה</string>
+    <string name="map_custom_reading">קורא את קובץ המפה החיצונית...</string>
+    <string name="map_custom_copying">מעתיק את המפה החיצונית</string>
+    <string name="map_custom_validating_progress">מאמת את תקינות המפה החיצונית... (90%%)</string>
+    <string name="map_custom_installing_progress">מתקין את המפה החיצונית... (96%%)</string>
+    <string name="map_custom_install_success_progress">המפה החיצונית הותקנה בהצלחה! (100%%)</string>
+    <string name="map_custom_install_success_message">המפה החיצונית הותקנה בהצלחה! אינדקס הכתובות וניווט ההליכה נשמרו כפי שהיו.</string>
+    <string name="update_custom_map_removed">המפה החיצונית הוסרה. האפליקציה חזרה להשתמש במפת הרקע הרגילה.</string>
+    <string name="update_custom_map_remove_failed">לא ניתן היה להסיר את קובץ המפה החיצונית.</string>
+    <string name="update_custom_map_title">מפה חיצונית מותאמת אישית (אופציונלי)</string>
+    <string name="update_custom_map_desc">ניתן לייבא קובץ מפה עצמאי מ-OpenStreetMap בפורמט MBTiles (.mbtiles) או PMTiles (.pmtiles). המפה החיצונית תוצג במקום מפת הרקע הרגילה, מבלי לפגוע בחיפוש הכתובות ובניווט ההליכה.</string>
+    <string name="update_custom_map_active_format">מותקנת מפה חיצונית פעילה (%1$s)</string>
+    <string name="update_custom_map_base_preserved">מפת הרקע הרגילה שמורה ברקע וניתן לחזור אליה בכל עת.</string>
+    <string name="update_custom_map_import_btn">ייבוא קובץ מפה חיצוני (.mbtiles / .pmtiles)</string>
+    <string name="update_custom_map_remove_btn">הסר מפה חיצונית (חזור למפה הרגילה)</string>
+    <string name="map_scale_meters">%1$d מ\'</string>
+    <string name="map_scale_km">%1$s ק\"מ</string>
+    <string name="map_route_preview_loading">טוען את מסלול הקו...</string>
+    <string name="map_route_preview_open_details">פרטי קו</string>
+    <string name="map_route_preview_back_to_stop">חזרה לתחנה</string>
+    <string name="map_route_preview_no_shape">לא נמצא מסלול להצגה עבור קו זה</string>
+    <string name="map_stop_tap_line_hint">לחץ על קו להצגת מסלולו על המפה</string>
 </resources>
