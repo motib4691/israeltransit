@@ -1,4 +1,4 @@
-// app/src/main/java/il/co/israeltransit/offline/LineSearchScreen.kt
+
 package il.co.israeltransit.offline
 
 import android.content.Context
@@ -47,7 +47,9 @@ import il.co.israeltransit.offline.ui.RouteFromButton
 import il.co.israeltransit.offline.ui.RouteToButton
 import il.co.israeltransit.offline.ui.TransitLineBadge
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -123,6 +125,15 @@ private fun formatWaitDuration(context: Context, minutes: Long): String {
         2L -> context.getString(R.string.wait_in_two_hours_and, remMinsText)
         else -> context.getString(R.string.wait_in_hours_and, hours, remMinsText)
     }
+}
+
+private fun parseServiceTimeSeconds(hhmm: String): Int? {
+    val parts = hhmm.split(":")
+    if (parts.size != 2) return null
+    val h = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val raw = h * 3600 + m * 60
+    return if (h < 4) raw + 86400 else raw
 }
 
 private data class RouteVariant(
@@ -382,7 +393,10 @@ fun LineSearchScreen(
     var showDifferencesDialog by remember { mutableStateOf(false) }
 
     var selectedStopSequenceIndex by rememberSaveable { mutableIntStateOf(0) }
+    var selectedStopId by rememberSaveable { mutableStateOf<String?>(null) }
     var userPickedStopInList by remember { mutableStateOf(false) }
+    var pendingSelectNextTripForStop by remember { mutableStateOf(false) }
+    var mapRenderJob by remember { mutableStateOf<Job?>(null) }
 
     var variants by remember { mutableStateOf(emptyList<RouteVariant>()) }
     var dailyDepartures by remember { mutableStateOf(emptyList<TransitScheduleRepository.Departure>()) }
@@ -449,7 +463,9 @@ fun LineSearchScreen(
             isAllAlternativesMode = true
             showMinorAlternatives = false
             manualSubVariantId = null
+            selectedStopId = null
             userPickedStopInList = false
+            pendingSelectNextTripForStop = false
         }
     }
 
@@ -520,7 +536,13 @@ fun LineSearchScreen(
             ?: variants.firstOrNull()
     }
     val currentStops = activeVariant?.stops ?: emptyList()
-    val refStop = currentStops.getOrNull(selectedStopSequenceIndex)
+    val refStop = remember(currentStops, selectedStopId, selectedStopSequenceIndex, userPickedStopInList) {
+        if (userPickedStopInList && selectedStopId != null) {
+            currentStops.firstOrNull { it.stopId == selectedStopId }
+        } else {
+            currentStops.getOrNull(selectedStopSequenceIndex)
+        }
+    }
 
     LaunchedEffect(activeQueryRouteIds) {
         if (activeQueryRouteIds.isNotEmpty() && !autoCheckedEndOfDay) {
@@ -544,10 +566,11 @@ fun LineSearchScreen(
                 scheduleRepo.getNextDepartureForLineAtStop(activeQueryRouteIds, stopIdForQuery)
             }
             nextDepartureInfo = info
-            if (info.nextTripId != null && selectedTripIdForTimeline == null) {
+            if (info.nextTripId != null && (selectedTripIdForTimeline == null || pendingSelectNextTripForStop)) {
                 selectedTripIdForTimeline = info.nextTripId
                 selectedTripRouteId = info.nextRouteId
             }
+            pendingSelectNextTripForStop = false
         }
     }
 
@@ -730,10 +753,13 @@ fun LineSearchScreen(
         val stopsSnapshot = currentStops
         val patternIdSnapshot = activeVariant?.patternId ?: 0
 
+        mapRenderJob?.cancel()
         map.getStyle { style ->
             if (!style.isFullyLoaded) return@getStyle
-            scope.launch {
+            mapRenderJob = scope.launch {
                 val (shapeCoordinates, stopCoordinates) = withContext(Dispatchers.IO) {
+                    if (!isActive) return@withContext emptyList<LatLng>() to emptyList<LatLng>()
+
                     val shapePts = if (patternIdSnapshot > 0) {
                         repository.getShapeCoordinatesForPattern(patternIdSnapshot)
                             .map { (lat, lon) -> LatLng(lat, lon) }
@@ -741,25 +767,39 @@ fun LineSearchScreen(
                         emptyList()
                     }
 
-                    val coords = mutableListOf<LatLng>()
-                    val db = database.openReadOnly()
-                    if (db != null) {
-                        try {
-                            for (st in stopsSnapshot) {
-                                db.rawQuery("SELECT stop_lat, stop_lon FROM stops WHERE stop_id = ? LIMIT 1", arrayOf(st.stopId)).use { c ->
-                                    if (c.moveToFirst() && !c.isNull(0) && !c.isNull(1)) {
-                                        coords.add(LatLng(c.getDouble(0), c.getDouble(1)))
+                    val coordsById = HashMap<String, LatLng>(stopsSnapshot.size * 2)
+                    val uniqueIds = stopsSnapshot.map { it.stopId }.filter { it.isNotBlank() }.distinct()
+                    if (uniqueIds.isNotEmpty() && isActive) {
+                        val db = database.openReadOnly()
+                        if (db != null) {
+                            try {
+                                for (start in uniqueIds.indices step 500) {
+                                    if (!isActive) break
+                                    val chunk = uniqueIds.subList(start, minOf(start + 500, uniqueIds.size))
+                                    val placeholders = chunk.joinToString(",") { "?" }
+                                    db.rawQuery(
+                                        "SELECT stop_id, stop_lat, stop_lon FROM stops WHERE stop_id IN ($placeholders)",
+                                        chunk.toTypedArray()
+                                    ).use { c ->
+                                        while (c.moveToNext()) {
+                                            val sId = c.getString(0) ?: continue
+                                            if (!c.isNull(1) && !c.isNull(2)) {
+                                                coordsById[sId] = LatLng(c.getDouble(1), c.getDouble(2))
+                                            }
+                                        }
                                     }
                                 }
+                            } finally {
+                                db.close()
                             }
-                        } finally {
-                            db.close()
                         }
                     }
+
+                    val coords = stopsSnapshot.mapNotNull { coordsById[it.stopId] }
                     shapePts to coords
                 }
 
-                if (!style.isFullyLoaded) return@launch
+                if (!isActive || !style.isFullyLoaded) return@launch
 
                 val lineCoords = if (shapeCoordinates.size >= 2) shapeCoordinates else stopCoordinates
                 val boundsPoints = if (stopCoordinates.size >= 2) stopCoordinates else lineCoords
@@ -1080,6 +1120,8 @@ fun LineSearchScreen(
                                     manualSubVariantId = null
                                     userPickedStopInList = false
                                     selectedStopSequenceIndex = 0
+                                    selectedStopId = null
+                                    pendingSelectNextTripForStop = false
                                     selectedTripIdForTimeline = null
                                     selectedTripRouteId = null
                                     tripSelectionVersion++
@@ -1114,6 +1156,8 @@ fun LineSearchScreen(
                                         manualSubVariantId = null
                                         userPickedStopInList = false
                                         selectedStopSequenceIndex = 0
+                                        selectedStopId = null
+                                        pendingSelectNextTripForStop = false
                                         selectedTripIdForTimeline = null
                                         selectedTripRouteId = null
                                         tripSelectionVersion++
@@ -1235,6 +1279,8 @@ fun LineSearchScreen(
                                     manualSubVariantId = null
                                     userPickedStopInList = false
                                     selectedStopSequenceIndex = 0
+                                    selectedStopId = null
+                                    pendingSelectNextTripForStop = false
                                     selectedTripIdForTimeline = null
                                     selectedTripRouteId = null
                                     tripSelectionVersion++
@@ -1309,6 +1355,8 @@ fun LineSearchScreen(
                                     manualSubVariantId = null
                                     userPickedStopInList = false
                                     selectedStopSequenceIndex = 0
+                                    selectedStopId = null
+                                    pendingSelectNextTripForStop = false
                                     selectedTripIdForTimeline = null
                                     selectedTripRouteId = null
                                     tripSelectionVersion++
@@ -1341,6 +1389,8 @@ fun LineSearchScreen(
                                             manualSubVariantId = null
                                             userPickedStopInList = false
                                             selectedStopSequenceIndex = 0
+                                            selectedStopId = null
+                                            pendingSelectNextTripForStop = false
                                             selectedTripIdForTimeline = null
                                             selectedTripRouteId = null
                                             tripSelectionVersion++
@@ -1376,6 +1426,8 @@ fun LineSearchScreen(
                                                 manualSubVariantId = null
                                                 userPickedStopInList = false
                                                 selectedStopSequenceIndex = 0
+                                                selectedStopId = null
+                                                pendingSelectNextTripForStop = false
                                                 selectedTripIdForTimeline = null
                                                 selectedTripRouteId = null
                                                 tripSelectionVersion++
@@ -1428,6 +1480,8 @@ fun LineSearchScreen(
                                         onClick = {
                                             manualSubVariantId = sub.routeId
                                             selectedStopSequenceIndex = 0
+                                            selectedStopId = null
+                                            pendingSelectNextTripForStop = false
                                             userPickedStopInList = false
                                             selectedTripIdForTimeline = null
                                             selectedTripRouteId = sub.routeId
@@ -1529,13 +1583,34 @@ fun LineSearchScreen(
                     val boardingBorderColor = Color(0xFF2E7D32)
                     val dropOffBorderColor = Color(0xFFC62828)
 
+                    val nowLocalForStops = TransitScheduleRepository.nowIsrael()
+                    val nowServiceDateForStops = scheduleRepo.currentServiceDate(nowLocalForStops)
+                    val nowServiceSecondsForStops = if (nowLocalForStops.hour < 4) {
+                        nowLocalForStops.toLocalTime().toSecondOfDay() + 86400
+                    } else {
+                        nowLocalForStops.toLocalTime().toSecondOfDay()
+                    }
+                    val isViewingTodayForStops = isTodayMode || selectedDayOfWeek == nowServiceDateForStops.dayOfWeek
+                    val selectedTripDep = dailyDepartures.firstOrNull { it.tripId == selectedTripIdForTimeline }
+                    val selectedTripHasStarted = isViewingTodayForStops &&
+                        selectedTripDep != null &&
+                        selectedTripDep.departureSeconds < nowServiceSecondsForStops
+
                     val finalDropOffGroupStart = remember(currentStops) {
                         currentStops.indexOfLast { it.pickupAllowed } + 1
                     }
 
                     currentStops.forEachIndexed { idx, st ->
-                        val isSelected = selectedStopSequenceIndex == idx
+                        val isSelected = if (userPickedStopInList && selectedStopId != null) {
+                            st.stopId == selectedStopId
+                        } else {
+                            selectedStopSequenceIndex == idx
+                        }
                         val stopTime = tripStopTimesMap[idx] ?: ""
+                        val stopTimeServiceSec = parseServiceTimeSeconds(stopTime)
+                        val isStopPassed = selectedTripHasStarted &&
+                            stopTimeServiceSec != null &&
+                            stopTimeServiceSec < nowServiceSecondsForStops
 
                         val showDropOffDivider = idx == finalDropOffGroupStart &&
                             idx < currentStops.lastIndex &&
@@ -1588,19 +1663,29 @@ fun LineSearchScreen(
                         val circleModifier = Modifier
                             .size(26.dp)
                             .background(
-                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                when {
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    isStopPassed -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
                                 CircleShape
                             )
                             .let { base ->
                                 if (circleBorderColor != null) {
-                                    base.border(2.dp, circleBorderColor, CircleShape)
+                                    base.border(
+                                        2.dp,
+                                        if (isStopPassed && !isSelected) circleBorderColor.copy(alpha = 0.45f) else circleBorderColor,
+                                        CircleShape
+                                    )
                                 } else {
                                     base
                                 }
                             }
                             .clickable {
                                 selectedStopSequenceIndex = idx
+                                selectedStopId = st.stopId
                                 userPickedStopInList = true
+                                pendingSelectNextTripForStop = true
                             }
 
                         Row(
@@ -1615,18 +1700,23 @@ fun LineSearchScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "${idx + 1}",
+                                    if (isStopPassed && !isSelected) "✓" else "${idx + 1}",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false,
-                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = when {
+                                        isSelected -> Color.White
+                                        isStopPassed -> MaterialTheme.colorScheme.outline
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                             Text(
                                 text = st.name,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 fontSize = 13.sp,
+                                color = if (isStopPassed && !isSelected) MaterialTheme.colorScheme.outline else Color.Unspecified,
                                 modifier = Modifier
                                     .weight(1f)
                                     .clickable { clickedStopForAction = st }
@@ -1638,7 +1728,11 @@ fun LineSearchScreen(
                                     maxLines = 1,
                                     softWrap = false,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                    color = when {
+                                        isSelected -> MaterialTheme.colorScheme.primary
+                                        isStopPassed -> MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+                                        else -> MaterialTheme.colorScheme.outline
+                                    }
                                 )
                             }
                         }
@@ -1726,17 +1820,23 @@ fun LineSearchScreen(
                             dailyDepartures.forEach { dep ->
                                 val isSpecial = dep.isLastFridayTrip || dep.isFirstSaturdayTrip
                                 val isCurrentTrip = dep.tripId == selectedTripIdForTimeline
-                                val isPastTrip = isViewingToday && dep.departureSeconds < nowServiceSeconds
+                                val isFinishedTrip = isViewingToday && (
+                                    if (dep.endSeconds != null) {
+                                        dep.endSeconds < nowServiceSeconds
+                                    } else {
+                                        dep.departureSeconds < nowServiceSeconds
+                                    }
+                                )
                                 val isAltVariantTrip = hasAltDeparturesInSchedule && dep.routeId != primaryRouteIdForSchedule
 
                                 val backgroundColor = when {
                                     isCurrentTrip -> MaterialTheme.colorScheme.primary
-                                    isPastTrip -> Color.Transparent
+                                    isFinishedTrip -> Color.Transparent
                                     isSpecial -> Color(0xFFF57F17).copy(alpha = 0.20f)
                                     else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
                                 }
 
-                                val borderModifier = if (isPastTrip && !isCurrentTrip) {
+                                val borderModifier = if (isFinishedTrip && !isCurrentTrip) {
                                     Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
                                 } else Modifier
 
@@ -1746,7 +1846,7 @@ fun LineSearchScreen(
                                     modifier = Modifier
                                         .then(borderModifier)
                                         .padding(1.dp)
-                                        .clickable(enabled = !isPastTrip) {
+                                        .clickable(enabled = !isFinishedTrip) {
                                             selectedTripIdForTimeline = dep.tripId
                                             selectedTripRouteId = dep.routeId
                                         }
@@ -1774,7 +1874,7 @@ fun LineSearchScreen(
                                             fontWeight = if (isCurrentTrip) FontWeight.Bold else FontWeight.Medium,
                                             color = when {
                                                 isCurrentTrip -> Color.White
-                                                isPastTrip -> MaterialTheme.colorScheme.outline
+                                                isFinishedTrip -> MaterialTheme.colorScheme.outline
                                                 isSpecial -> Color(0xFFE65100)
                                                 else -> MaterialTheme.colorScheme.onSurface
                                             }
