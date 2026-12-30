@@ -36,7 +36,8 @@ class TransitScheduleRepository(
         val isFirstSaturdayTrip: Boolean = false,
         val pickupAllowed: Boolean = true,
         val dropOffAllowed: Boolean = true,
-        val patternId: Int = 0
+        val patternId: Int = 0,
+        val endSeconds: Int? = null
     )
 
     data class LineStopStatus(
@@ -681,7 +682,8 @@ class TransitScheduleRepository(
             val tripIdx: Int,
             val headsignIdx: Int,
             val serviceDepSec: Int,
-            val arrSec: Int
+            val arrSec: Int,
+            val endSec: Int?
         )
         val pending = mutableListOf<PendingRouteDep>()
 
@@ -700,6 +702,7 @@ class TransitScheduleRepository(
                 val startSec = sched.startSecs[tripIdx]
                 val rawDepSec = startSec + profile.depOffsets[pData.stopSeqZeroBased]
                 val rawArrSec = startSec + profile.arrOffsets[pData.stopSeqZeroBased]
+                val rawEndSec = profile.arrOffsets.lastOrNull()?.let { startSec + it }
 
                 if (inCurrentDay && rawDepSec >= 14400) {
                     val hIdx = sched.headsignIndices[tripIdx]
@@ -711,7 +714,8 @@ class TransitScheduleRepository(
                             tripIdx = tripIdx,
                             headsignIdx = hIdx,
                             serviceDepSec = rawDepSec,
-                            arrSec = rawArrSec
+                            arrSec = rawArrSec,
+                            endSec = rawEndSec
                         )
                     )
                 }
@@ -726,7 +730,8 @@ class TransitScheduleRepository(
                             tripIdx = tripIdx,
                             headsignIdx = hIdx,
                             serviceDepSec = rawDepSec + 86400,
-                            arrSec = rawArrSec + 86400
+                            arrSec = rawArrSec + 86400,
+                            endSec = rawEndSec?.plus(86400)
                         )
                     )
                 }
@@ -753,7 +758,8 @@ class TransitScheduleRepository(
                 departureAt = displayDate.atStartOfDay().plusSeconds(item.serviceDepSec.toLong()),
                 pickupAllowed = item.pData.pickupAllowed,
                 dropOffAllowed = item.pData.dropOffAllowed,
-                patternId = item.pData.patternId
+                patternId = item.pData.patternId,
+                endSeconds = item.endSec
             )
         }
 
