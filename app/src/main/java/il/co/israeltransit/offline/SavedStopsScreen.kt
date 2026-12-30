@@ -2,6 +2,7 @@ package il.co.israeltransit.offline
 
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -108,6 +109,7 @@ private class SavedStopsStorage(context: Context) {
 @Composable
 fun SavedStopsScreen(
     onBack: () -> Unit,
+    onNavigateToStop: ((TransitRepository.TransitStop) -> Unit)? = null,
     onPlanRouteFrom: ((TransitRepository.TransitStop) -> Unit)? = null,
     onPlanRouteTo: ((TransitRepository.TransitStop) -> Unit)? = null
 ) {
@@ -377,8 +379,21 @@ fun SavedStopsScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val transitStop = TransitRepository.TransitStop(
+                        stopId = stop.stopId,
+                        name = stop.stopName,
+                        latitude = null,
+                        longitude = null,
+                        stopCode = stop.stopCode,
+                        customName = stop.customName
+                    )
+
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = onNavigateToStop != null) {
+                                onNavigateToStop?.invoke(transitStop)
+                            },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -399,15 +414,6 @@ fun SavedStopsScreen(
                         text = stop.stopName,
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    val transitStop = TransitRepository.TransitStop(
-                        stopId = stop.stopId,
-                        name = stop.stopName,
-                        latitude = null,
-                        longitude = null,
-                        stopCode = stop.stopCode,
-                        customName = stop.customName
                     )
 
                     // שורת כפתורי ניווט אחידים עם האייקונים הקבועים (📍 ו-🏁)
