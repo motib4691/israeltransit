@@ -847,7 +847,7 @@ class TransitScheduleRepository(
                     ?: nextCandidateDate
             }
 
-            val deps = queryRoutesDeparturesForDate(db, cleanIds, effectiveDate, effectiveDate, referenceStopId, nextEffectiveDate)
+            val deps = queryRoutesDeparturesForDate(db, cleanIds, effectiveDate, candidateDate, referenceStopId, nextEffectiveDate)
             deps.mapIndexed { idx, dep ->
                 dep.copy(
                     isLastFridayTrip = (dayOfWeek == DayOfWeek.FRIDAY && idx == deps.lastIndex),
