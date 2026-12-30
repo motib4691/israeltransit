@@ -546,6 +546,15 @@ object OfflineMapStyle {
             )
             .put(
                 sbRoadLayer(
+                    id = "sb-service-casing",
+                    filter = fieldEquals("kind", "service"),
+                    color = p.minorCasing,
+                    widthExpr = zoomWidth(13 to 2.0, 16 to 5.0),
+                    minZoom = 13
+                )
+            )
+            .put(
+                sbRoadLayer(
                     id = "sb-service-roads",
                     filter = fieldEquals("kind", "service"),
                     color = p.serviceRoad,
@@ -556,7 +565,7 @@ object OfflineMapStyle {
             .put(
                 sbRoadLayer(
                     id = "sb-minor-casing",
-                    filter = fieldIn("kind", "residential", "unclassified", "living_street", "tertiary", "tertiary_link", "road"),
+                    filter = fieldIn("kind", "residential", "unclassified", "living_street", "road"),
                     color = p.minorCasing,
                     widthExpr = zoomWidth(11 to 1.4, 13 to 4.2, 16 to 10.5),
                     minZoom = 11
@@ -565,7 +574,7 @@ object OfflineMapStyle {
             .put(
                 sbRoadLayer(
                     id = "sb-secondary-casing",
-                    filter = fieldIn("kind", "secondary", "secondary_link"),
+                    filter = fieldIn("kind", "secondary", "secondary_link", "tertiary", "tertiary_link"),
                     color = p.majorCasing,
                     widthExpr = zoomWidth(9 to 1.6, 13 to 5.4, 16 to 12.5),
                     minZoom = 9
@@ -592,7 +601,7 @@ object OfflineMapStyle {
             .put(
                 sbRoadLayer(
                     id = "sb-minor-fill",
-                    filter = fieldIn("kind", "residential", "unclassified", "living_street", "tertiary", "tertiary_link", "road"),
+                    filter = fieldIn("kind", "residential", "unclassified", "living_street", "road"),
                     color = p.minorFill,
                     widthExpr = zoomWidth(11 to 0.8, 13 to 2.8, 16 to 8.5),
                     minZoom = 11
@@ -601,7 +610,7 @@ object OfflineMapStyle {
             .put(
                 sbRoadLayer(
                     id = "sb-secondary-fill",
-                    filter = fieldIn("kind", "secondary", "secondary_link"),
+                    filter = fieldIn("kind", "secondary", "secondary_link", "tertiary", "tertiary_link"),
                     color = p.majorFill,
                     widthExpr = zoomWidth(9 to 1.0, 13 to 3.8, 16 to 10.0),
                     minZoom = 9
@@ -2056,13 +2065,16 @@ object OfflineMapStyle {
     }
 
     private fun fieldIn(field: String, vararg values: String): JSONArray {
-        val arr = JSONArray()
-            .put("in")
-            .put(JSONArray().put("get").put(field))
+        val valueList = JSONArray()
         for (v in values) {
-            arr.put(v)
+            valueList.put(v)
         }
-        return arr
+        return JSONArray()
+            .put("match")
+            .put(JSONArray().put("get").put(field))
+            .put(valueList)
+            .put(true)
+            .put(false)
     }
 
     private fun zoomWidth(vararg stops: Pair<Int, Double>): JSONArray {
