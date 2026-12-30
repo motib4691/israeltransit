@@ -72,6 +72,7 @@ private fun stopToJson(stop: TransitRepository.TransitStop): JSONObject {
         put("stopCode", stop.stopCode)
         if (stop.customName != null) put("customName", stop.customName)
         put("kind", stop.transportKind.name)
+        if (stop.city.isNotBlank()) put("city", stop.city)
     }
 }
 
@@ -92,7 +93,8 @@ private fun jsonToStop(obj: JSONObject?): TransitRepository.TransitStop? {
         longitude = if (obj.has("lon") && !obj.isNull("lon")) obj.getDouble("lon") else null,
         stopCode = obj.optString("stopCode", stopId),
         customName = if (obj.has("customName") && !obj.isNull("customName")) obj.optString("customName") else null,
-        transportKind = kind
+        transportKind = kind,
+        city = obj.optString("city", "")
     )
 }
 
@@ -571,6 +573,9 @@ fun TransitApp(
 
                         is AppScreen.SavedStops -> SavedStopsScreen(
                             onBack = { navigateHome() },
+                            onNavigateToStop = { stop ->
+                                navigateTo(AppScreen.StopSearch(initialStop = stop))
+                            },
                             onPlanRouteFrom = { stop ->
                                 navigateTo(
                                     AppScreen.RoutePlanner(
