@@ -116,14 +116,20 @@ class TransitDatabase(context: Context) {
 
         return try {
             appContext.contentResolver.openInputStream(uri)?.use { raw ->
-                val header = ByteArray(16)
-                val count = raw.read(header)
-                if (count < 2) return false
+                PushbackInputStream(BufferedInputStream(raw), 16).use { pushback ->
+                    val header = ByteArray(16)
+                    var count = 0
+                    while (count < header.size) {
+                        val r = pushback.read(header, count, header.size - count)
+                        if (r <= 0) break
+                        count += r
+                    }
+                    if (count < 2) return false
 
-                val isGzip = header[0] == 0x1f.toByte() && header[1] == 0x8b.toByte()
-                if (isGzip) {
-                    appContext.contentResolver.openInputStream(uri)?.use { raw2 ->
-                        GZIPInputStream(BufferedInputStream(raw2)).use { gz ->
+                    val isGzip = header[0] == 0x1f.toByte() && header[1] == 0x8b.toByte()
+                    if (isGzip) {
+                        pushback.unread(header, 0, count)
+                        GZIPInputStream(pushback).use { gz ->
                             val inner = ByteArray(16)
                             var offset = 0
                             while (offset < inner.size) {
@@ -136,17 +142,17 @@ class TransitDatabase(context: Context) {
                                 return inner.contentEquals(expected)
                             }
                         }
+                        return false
                     }
-                    return false
-                }
 
-                if (count == 16) {
-                    val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
-                    if (header.contentEquals(expected)) {
-                        return nameLooksLikeTransit || lowerName.isBlank()
+                    if (count == 16) {
+                        val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+                        if (header.contentEquals(expected)) {
+                            return nameLooksLikeTransit || lowerName.isBlank()
+                        }
                     }
+                    false
                 }
-                false
             } ?: false
         } catch (_: Exception) {
             false
