@@ -17,7 +17,7 @@ import java.util.zip.GZIPInputStream
  *
  * Supports:
  * - Built-in PMTiles (Tilemaker schema)
- * - External MBTiles / PMTiles (OpenMapTiles, Protomaps, or Raster tiles)
+ * - External MBTiles / PMTiles (Shortbread, OpenMapTiles, Protomaps, or Raster tiles)
  * Glyphs: bundled inside the APK assets.
  */
 object OfflineMapStyle {
@@ -32,6 +32,7 @@ object OfflineMapStyle {
         LOCAL_TILEMAKER,
         OPENMAPTILES,
         PROTOMAPS,
+        SHORTBREAD,
         RASTER
     }
 
@@ -194,6 +195,7 @@ object OfflineMapStyle {
             MapSchema.RASTER -> buildRasterLayers(p, isDark)
             MapSchema.OPENMAPTILES -> buildOpenMapTilesLayers(p)
             MapSchema.PROTOMAPS -> buildProtomapsLayers(p)
+            MapSchema.SHORTBREAD -> buildShortbreadLayers(p)
             MapSchema.LOCAL_TILEMAKER -> buildLocalTilemakerLayers(p)
         }
 
@@ -241,12 +243,16 @@ object OfflineMapStyle {
             try {
                 var format = ""
                 var jsonMeta = ""
+                var nameMeta = ""
                 db.rawQuery("SELECT name, value FROM metadata", null).use { cursor ->
                     while (cursor.moveToNext()) {
                         val k = cursor.getString(0)?.lowercase().orEmpty()
                         val v = cursor.getString(1).orEmpty()
-                        if (k == "format") format = v.lowercase()
-                        else if (k == "json") jsonMeta = v
+                        when (k) {
+                            "format" -> format = v.lowercase()
+                            "json" -> jsonMeta = v
+                            "name" -> nameMeta = v
+                        }
                     }
                 }
 
@@ -255,6 +261,9 @@ object OfflineMapStyle {
                 }
 
                 val layerIds = extractVectorLayerIds(jsonMeta)
+                if (layerIds.isEmpty() && nameMeta.contains("shortbread", ignoreCase = true)) {
+                    return MapSchema.SHORTBREAD
+                }
                 classifyVectorLayers(layerIds, defaultSchema = MapSchema.OPENMAPTILES)
             } finally {
                 db.close()
@@ -340,6 +349,7 @@ object OfflineMapStyle {
         if (layerIds.isEmpty()) return defaultSchema
         return when {
             "ocean" in layerIds && "roads" in layerIds -> MapSchema.LOCAL_TILEMAKER
+            "streets" in layerIds -> MapSchema.SHORTBREAD
             "transportation" in layerIds -> MapSchema.OPENMAPTILES
             "earth" in layerIds && "roads" in layerIds -> MapSchema.PROTOMAPS
             else -> defaultSchema
@@ -392,6 +402,409 @@ object OfflineMapStyle {
             .put(neighbourhoodLabelsLayer(p))
             .put(villageLabelsLayer(p))
             .put(cityLabelsLayer(p))
+    }
+
+    private fun buildShortbreadLayers(p: Palette): JSONArray {
+        val sbNameExpr = JSONArray()
+            .put("coalesce")
+            .put(JSONArray().put("get").put("name_he"))
+            .put(JSONArray().put("get").put("name:he"))
+            .put(JSONArray().put("get").put("name"))
+            .put(JSONArray().put("get").put("name_en"))
+            .put(JSONArray().put("get").put("name:en"))
+
+        return JSONArray()
+            .put(backgroundLayer(p))
+            .put(
+                JSONObject()
+                    .put("id", "sb-ocean")
+                    .put("type", "fill")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "ocean")
+                    .put("paint", JSONObject().put("fill-color", p.water))
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-land")
+                    .put("type", "fill")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "land")
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put(
+                                "fill-color",
+                                JSONArray()
+                                    .put("match")
+                                    .put(JSONArray().put("get").put("kind"))
+                                    .put("forest").put(p.forest)
+                                    .put("wood").put(p.forest)
+                                    .put("park").put(p.park)
+                                    .put("grass").put(p.park)
+                                    .put("meadow").put(p.park)
+                                    .put("recreation_ground").put(p.park)
+                                    .put("cemetery").put(p.park)
+                                    .put("garden").put(p.park)
+                                    .put("allotments").put(p.park)
+                                    .put("orchard").put(p.park)
+                                    .put("vineyard").put(p.park)
+                                    .put("residential").put(p.residential)
+                                    .put("commercial").put(p.residential)
+                                    .put("industrial").put(p.residential)
+                                    .put("retail").put(p.residential)
+                                    .put(p.park)
+                            )
+                            .put("fill-opacity", 0.78)
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-water-polygons")
+                    .put("type", "fill")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "water_polygons")
+                    .put("paint", JSONObject().put("fill-color", p.water))
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-water-lines")
+                    .put("type", "line")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "water_lines")
+                    .put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("line-color", p.waterway)
+                            .put("line-width", zoomWidth(9 to 0.9, 13 to 2.0, 16 to 3.5))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-buildings")
+                    .put("type", "fill")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "buildings")
+                    .put("minzoom", 13)
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("fill-color", p.buildingFill)
+                            .put("fill-outline-color", p.buildingOutline)
+                            .put("fill-opacity", 0.88)
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-railway")
+                    .put("type", "line")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "streets")
+                    .put("filter", fieldIn("kind", "rail", "narrow_gauge", "subway"))
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("line-color", p.railway)
+                            .put("line-width", zoomWidth(8 to 0.9, 13 to 1.8, 16 to 2.8))
+                            .put("line-dasharray", JSONArray().put(3).put(2))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-light-rail")
+                    .put("type", "line")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "streets")
+                    .put("filter", fieldIn("kind", "light_rail", "tram"))
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("line-color", p.lightRail)
+                            .put("line-width", zoomWidth(10 to 1.2, 13 to 2.0, 16 to 3.0))
+                            .put("line-dasharray", JSONArray().put(3).put(2))
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-paths")
+                    .put("type", "line")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "streets")
+                    .put("minzoom", 13)
+                    .put(
+                        "filter",
+                        fieldIn("kind", "path", "footway", "cycleway", "steps", "pedestrian", "track", "bridleway")
+                    )
+                    .put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("line-color", p.walkingPath)
+                            .put("line-width", zoomWidth(13 to 1.1, 16 to 2.2))
+                            .put("line-dasharray", JSONArray().put(2.0).put(1.8))
+                    )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-service-roads",
+                    filter = fieldEquals("kind", "service"),
+                    color = p.serviceRoad,
+                    widthExpr = zoomWidth(13 to 1.2, 16 to 3.5),
+                    minZoom = 13
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-minor-casing",
+                    filter = fieldIn("kind", "residential", "unclassified", "living_street", "tertiary", "tertiary_link", "road"),
+                    color = p.minorCasing,
+                    widthExpr = zoomWidth(11 to 1.4, 13 to 4.2, 16 to 10.5),
+                    minZoom = 11
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-secondary-casing",
+                    filter = fieldIn("kind", "secondary", "secondary_link"),
+                    color = p.majorCasing,
+                    widthExpr = zoomWidth(9 to 1.6, 13 to 5.4, 16 to 12.5),
+                    minZoom = 9
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-primary-casing",
+                    filter = fieldIn("kind", "primary", "primary_link"),
+                    color = p.primaryCasing,
+                    widthExpr = zoomWidth(8 to 1.6, 13 to 6.0, 16 to 13.5),
+                    minZoom = 8
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-highway-casing",
+                    filter = fieldIn("kind", "motorway", "motorway_link", "trunk", "trunk_link"),
+                    color = p.highwayCasing,
+                    widthExpr = zoomWidth(6 to 1.5, 10 to 3.2, 14 to 7.8, 16 to 15.5),
+                    minZoom = 6
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-minor-fill",
+                    filter = fieldIn("kind", "residential", "unclassified", "living_street", "tertiary", "tertiary_link", "road"),
+                    color = p.minorFill,
+                    widthExpr = zoomWidth(11 to 0.8, 13 to 2.8, 16 to 8.5),
+                    minZoom = 11
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-secondary-fill",
+                    filter = fieldIn("kind", "secondary", "secondary_link"),
+                    color = p.majorFill,
+                    widthExpr = zoomWidth(9 to 1.0, 13 to 3.8, 16 to 10.0),
+                    minZoom = 9
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-primary-fill",
+                    filter = fieldIn("kind", "primary", "primary_link"),
+                    color = p.primaryFill,
+                    widthExpr = zoomWidth(8 to 1.0, 13 to 4.4, 16 to 11.0),
+                    minZoom = 8
+                )
+            )
+            .put(
+                sbRoadLayer(
+                    id = "sb-highway-fill",
+                    filter = fieldIn("kind", "motorway", "motorway_link", "trunk", "trunk_link"),
+                    color = p.highwayFill,
+                    widthExpr = zoomWidth(6 to 0.9, 10 to 2.0, 14 to 5.8, 16 to 12.5),
+                    minZoom = 6
+                )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-water-labels")
+                    .put("type", "symbol")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "water_polygons_labels")
+                    .put("minzoom", 8)
+                    .put(
+                        "layout",
+                        JSONObject()
+                            .put("text-field", sbNameExpr)
+                            .put("text-font", JSONArray().put(FONT_STACK))
+                            .put("text-size", 11.5)
+                            .put("text-max-width", 8)
+                    )
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("text-color", p.waterText)
+                            .put("text-halo-color", p.textHalo)
+                            .put("text-halo-width", 1.6)
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-street-labels")
+                    .put("type", "symbol")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "street_labels")
+                    .put("minzoom", 13)
+                    .put(
+                        "layout",
+                        JSONObject()
+                            .put("symbol-placement", "line")
+                            .put("text-field", sbNameExpr)
+                            .put("text-font", JSONArray().put(FONT_STACK))
+                            .put("text-size", zoomWidth(13 to 10.5, 16 to 13.0))
+                            .put("text-max-width", 8)
+                            .put("text-rotation-alignment", "map")
+                            .put("text-pitch-alignment", "viewport")
+                            .put("text-allow-overlap", false)
+                    )
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("text-color", p.streetText)
+                            .put("text-halo-color", p.textHalo)
+                            .put("text-halo-width", 1.6)
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-poi-labels")
+                    .put("type", "symbol")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "pois")
+                    .put("minzoom", 13)
+                    .put(
+                        "layout",
+                        JSONObject()
+                            .put("text-field", sbNameExpr)
+                            .put("text-font", JSONArray().put(FONT_STACK))
+                            .put("text-size", 10.5)
+                            .put("text-max-width", 9)
+                    )
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("text-color", p.poiDefault)
+                            .put("text-halo-color", p.textHalo)
+                            .put("text-halo-width", 1.6)
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-place-neighbourhood")
+                    .put("type", "symbol")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "place_labels")
+                    .put("minzoom", 12)
+                    .put("filter", fieldIn("kind", "suburb", "quarter", "neighbourhood"))
+                    .put(
+                        "layout",
+                        JSONObject()
+                            .put("text-field", sbNameExpr)
+                            .put("text-font", JSONArray().put(FONT_STACK))
+                            .put("text-size", 11.5)
+                            .put("text-max-width", 8)
+                    )
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("text-color", p.neighbourhoodText)
+                            .put("text-halo-color", p.textHalo)
+                            .put("text-halo-width", 1.5)
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-place-village")
+                    .put("type", "symbol")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "place_labels")
+                    .put("minzoom", 10)
+                    .put("filter", fieldIn("kind", "village", "hamlet"))
+                    .put(
+                        "layout",
+                        JSONObject()
+                            .put("text-field", sbNameExpr)
+                            .put("text-font", JSONArray().put(FONT_STACK))
+                            .put("text-size", 12.0)
+                            .put("text-max-width", 8)
+                    )
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("text-color", p.villageText)
+                            .put("text-halo-color", p.textHalo)
+                            .put("text-halo-width", 1.6)
+                    )
+            )
+            .put(
+                JSONObject()
+                    .put("id", "sb-place-city")
+                    .put("type", "symbol")
+                    .put("source", SOURCE_ID)
+                    .put("source-layer", "place_labels")
+                    .put("minzoom", 6)
+                    .put("filter", fieldIn("kind", "city", "town"))
+                    .put(
+                        "layout",
+                        JSONObject()
+                            .put("text-field", sbNameExpr)
+                            .put("text-font", JSONArray().put(FONT_STACK))
+                            .put(
+                                "text-size",
+                                JSONArray()
+                                    .put("match")
+                                    .put(JSONArray().put("get").put("kind"))
+                                    .put("city").put(15.0)
+                                    .put(13.0)
+                            )
+                            .put("text-max-width", 9)
+                    )
+                    .put(
+                        "paint",
+                        JSONObject()
+                            .put("text-color", p.cityText)
+                            .put("text-halo-color", p.textHalo)
+                            .put("text-halo-width", 2.0)
+                    )
+            )
+    }
+
+    private fun sbRoadLayer(
+        id: String,
+        filter: JSONArray,
+        color: String,
+        widthExpr: Any,
+        minZoom: Int
+    ): JSONObject {
+        return JSONObject()
+            .put("id", id)
+            .put("type", "line")
+            .put("source", SOURCE_ID)
+            .put("source-layer", "streets")
+            .put("minzoom", minZoom)
+            .put("filter", filter)
+            .put(
+                "layout",
+                JSONObject()
+                    .put("line-cap", "round")
+                    .put("line-join", "round")
+            )
+            .put(
+                "paint",
+                JSONObject()
+                    .put("line-color", color)
+                    .put("line-width", widthExpr)
+            )
     }
 
     private fun buildOpenMapTilesLayers(p: Palette): JSONArray {
