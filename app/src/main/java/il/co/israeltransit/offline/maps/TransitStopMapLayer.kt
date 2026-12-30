@@ -65,7 +65,7 @@ object TransitStopMapLayer {
     private const val SAVED_ICON_ID = "transit-saved-icon"
     private const val FONT_STACK = "Noto Sans Regular"
 
-    private const val MAX_CLUSTER_ZOOM = 13
+    private const val MAX_CLUSTER_ZOOM = 14
     private const val CLUSTER_RADIUS = 45
     private const val MAX_STOPS_PER_VIEWPORT = 6000
 
@@ -601,6 +601,7 @@ object TransitStopMapLayer {
             circleStrokeColor("#FFFFFF"),
             circleStrokeWidth(2.5f)
         )
+        clusterLayer.setMinZoom(13.8f)
         style.addLayer(clusterLayer)
 
         val clusterCountLayer = SymbolLayer(
@@ -616,6 +617,7 @@ object TransitStopMapLayer {
             textHaloColor("#245B85"),
             textHaloWidth(0.5f)
         )
+        clusterCountLayer.setMinZoom(13.8f)
         style.addLayer(clusterCountLayer)
 
         // שכבת אייקון תחנות בודדות (מופרדת מהטקסט כדי שהאייקון יוצג תמיד בכל מצב)
@@ -630,7 +632,7 @@ object TransitStopMapLayer {
             iconAllowOverlap(true),
             iconIgnorePlacement(true)
         )
-        individualStopsLayer.setMinZoom(11.5f)
+        individualStopsLayer.setMinZoom(13.8f)
         style.addLayer(individualStopsLayer)
 
         // שכבת שמות התחנות (נפרדת ומוצגת בזום קרוב)
