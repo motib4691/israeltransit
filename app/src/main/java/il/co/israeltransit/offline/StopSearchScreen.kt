@@ -52,6 +52,7 @@ import il.co.israeltransit.offline.ui.RouteToButton
 import il.co.israeltransit.offline.ui.TransitLineBadge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -161,11 +162,11 @@ private fun loadSearchSavedRefs(context: Context): List<TransitRepository.SavedS
 @Composable
 private fun UpcomingDepartureRow(
     dep: TransitScheduleRepository.Departure,
-    diffMinutes: Long,
+    diffMinutes: Long?,
     onClick: () -> Unit
 ) {
     val timeText = dep.departureAt.format(timeFormatter)
-    val diffText = stringResource(R.string.ui_ee6287, diffMinutes)
+    val diffText = if (diffMinutes != null) stringResource(R.string.ui_ee6287, diffMinutes) else ""
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
 
@@ -187,13 +188,17 @@ private fun UpcomingDepartureRow(
             text = timeText,
             style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold)
         ).size.width
-        val diffWidthPx = textMeasurer.measure(
-            text = diffText,
-            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        ).size.width
+        val diffWidthPx = if (diffText.isNotEmpty()) {
+            textMeasurer.measure(
+                text = diffText,
+                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            ).size.width
+        } else {
+            0
+        }
 
         val badgeWidthPx = lineNumWidthPx + with(density) { 46.dp.toPx() }
-        val spacingPx = with(density) { 28.dp.toPx() }
+        val spacingPx = with(density) { (if (diffText.isNotEmpty()) 28.dp else 22.dp).toPx() }
         val maxWidthPx = with(density) { maxWidth.toPx() }
 
         val fitsSingleLine = (badgeWidthPx + headsignWidthPx + timeWidthPx + diffWidthPx + spacingPx) <= maxWidthPx
@@ -223,14 +228,16 @@ private fun UpcomingDepartureRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(timeText, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    Text(
-                        text = diffText,
-                        color = Color(0xFF2E7D32),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    if (diffText.isNotEmpty()) {
+                        Text(
+                            text = diffText,
+                            color = Color(0xFF2E7D32),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         } else {
@@ -251,14 +258,16 @@ private fun UpcomingDepartureRow(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(timeText, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    Text(
-                        text = diffText,
-                        color = Color(0xFF2E7D32),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    if (diffText.isNotEmpty()) {
+                        Text(
+                            text = diffText,
+                            color = Color(0xFF2E7D32),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -288,10 +297,17 @@ fun StopSearchScreen(
     val settings = remember(context, settingsVersion) { TransitSettings(context) }
     val savedRefs = remember(context, settingsVersion) { loadSearchSavedRefs(context) }
 
+    var currentNow by remember { mutableStateOf(TransitScheduleRepository.nowIsrael()) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var lastLoadedMinute by remember { mutableStateOf<LocalDateTime?>(null) }
+    var lastLinesStopId by remember { mutableStateOf<String?>(null) }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 settingsVersion++
+                currentNow = TransitScheduleRepository.nowIsrael()
+                refreshTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -331,6 +347,14 @@ fun StopSearchScreen(
     var filterMode by remember { mutableStateOf(StopFilterMode.NOW) }
     var selectedDate by remember { mutableStateOf(TransitScheduleRepository.nowIsrael().toLocalDate()) }
     var selectedTime by remember { mutableStateOf(TransitScheduleRepository.nowIsrael().toLocalTime()) }
+
+    var isStopSaved by remember(selectedStop?.stopId, settingsVersion) {
+        mutableStateOf(
+            selectedStop?.stopId?.let { sId ->
+                savedRefs.any { it.stopId == sId }
+            } ?: false
+        )
+    }
 
     var isMapFullScreen by remember { mutableStateOf(false) }
 
@@ -439,17 +463,42 @@ fun StopSearchScreen(
         }
     }
 
-    LaunchedEffect(selectedStop?.stopId, selectedPlatformId, departuresLimit, selectedDate, selectedTime, filterMode) {
+    LaunchedEffect(selectedStop?.stopId, selectedPlatformId, departuresLimit, selectedDate, selectedTime, filterMode, refreshTick) {
         val stop = selectedStop
         if (stop != null) {
             val effectiveStopId = selectedPlatformId ?: stop.stopId
             val nowTime = TransitScheduleRepository.nowIsrael()
+            currentNow = nowTime
             val queryTime = if (filterMode == StopFilterMode.NOW) nowTime else LocalDateTime.of(selectedDate, selectedTime)
             departures = withContext(Dispatchers.IO) {
                 scheduleRepo.upcomingDepartures(effectiveStopId, now = queryTime, limit = departuresLimit)
             }
-            groupedLines = withContext(Dispatchers.IO) { repository.getGroupedLinesForStop(effectiveStopId, 100) }
-            lineStatuses = withContext(Dispatchers.IO) { scheduleRepo.getLineStatusesForStop(effectiveStopId, now = nowTime) }
+            if (lastLinesStopId != effectiveStopId || groupedLines.isEmpty()) {
+                groupedLines = withContext(Dispatchers.IO) {
+                    repository.getGroupedLinesForStop(effectiveStopId, 100)
+                }
+                lastLinesStopId = effectiveStopId
+            }
+            lineStatuses = withContext(Dispatchers.IO) {
+                scheduleRepo.getLineStatusesForStop(effectiveStopId, now = nowTime)
+            }
+            lastLoadedMinute = nowTime.withSecond(0).withNano(0)
+        }
+    }
+
+    LaunchedEffect(selectedStop?.stopId, isMapFullScreen, filterMode) {
+        if (selectedStop == null || isMapFullScreen) return@LaunchedEffect
+        while (isActive) {
+            delay(15_000L)
+            val now = TransitScheduleRepository.nowIsrael()
+            currentNow = now
+            val nowMinute = now.withSecond(0).withNano(0)
+            val anyExpired = filterMode == StopFilterMode.NOW &&
+                departures.any { it.departureAt.isBefore(now) }
+            val minuteChanged = lastLoadedMinute == null || lastLoadedMinute != nowMinute
+            if (anyExpired || minuteChanged) {
+                refreshTick++
+            }
         }
     }
 
@@ -834,37 +883,56 @@ fun StopSearchScreen(
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    val prefs = context.getSharedPreferences("saved_transit_stops", Context.MODE_PRIVATE)
-                                    val array = try { JSONArray(prefs.getString("stops", "[]")) } catch (_: Exception) { JSONArray() }
-                                    var alreadySaved = false
-                                    for (i in 0 until array.length()) {
-                                        if (array.optJSONObject(i)?.optString("stopId") == stop.stopId) {
-                                            alreadySaved = true
-                                            break
-                                        }
+                            val toggleSavedStop: () -> Unit = {
+                                val prefs = context.getSharedPreferences("saved_transit_stops", Context.MODE_PRIVATE)
+                                val array = try { JSONArray(prefs.getString("stops", "[]")) } catch (_: Exception) { JSONArray() }
+                                val newArray = JSONArray()
+                                var removed = false
+                                for (i in 0 until array.length()) {
+                                    val item = array.optJSONObject(i) ?: continue
+                                    if (item.optString("stopId") == stop.stopId) {
+                                        removed = true
+                                    } else {
+                                        newArray.put(item)
                                     }
-                                    if (!alreadySaved) {
-                                        val obj = org.json.JSONObject().apply {
-                                            put("stopId", stop.stopId)
-                                            put("stopName", stop.name)
-                                            put("customName", stop.name)
-                                            put("stopCode", stop.stopCode)
-                                        }
-                                        array.put(obj)
-                                        prefs.edit().putString("stops", array.toString()).apply()
+                                }
+                                if (!removed) {
+                                    val obj = org.json.JSONObject().apply {
+                                        put("stopId", stop.stopId)
+                                        put("stopName", stop.name)
+                                        put("customName", stop.name)
+                                        put("stopCode", stop.stopCode)
                                     }
+                                    newArray.put(obj)
+                                    prefs.edit().putString("stops", newArray.toString()).apply()
+                                    isStopSaved = true
                                     android.widget.Toast.makeText(
                                         context,
                                         context.getString(R.string.stop_added_to_my_stops),
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
-                                },
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(stringResource(R.string.ui_96bfed), fontSize = 12.sp)
+                                } else {
+                                    prefs.edit().putString("stops", newArray.toString()).apply()
+                                    isStopSaved = false
+                                }
+                            }
+
+                            if (isStopSaved) {
+                                FilledTonalButton(
+                                    onClick = toggleSavedStop,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("✓ ${stringResource(R.string.ui_95c036)}", fontSize = 12.sp)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = toggleSavedStop,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(stringResource(R.string.ui_96bfed), fontSize = 12.sp)
+                                }
                             }
 
                             if (oppositeStop != null) {
@@ -939,7 +1007,7 @@ fun StopSearchScreen(
                                 shape = RoundedCornerShape(20.dp)
                             )
                             FilterChip(
-                                selected = false,
+                                selected = filterMode == StopFilterMode.CUSTOM,
                                 onClick = {
                                     TimePickerDialog(context, { _, h, min ->
                                         selectedTime = LocalTime.of(h, min)
@@ -951,12 +1019,21 @@ fun StopSearchScreen(
                             )
                         }
 
-                        if (departures.isEmpty()) {
+                        val visibleDepartures = if (filterMode == StopFilterMode.NOW) {
+                            departures.filter { !it.departureAt.isBefore(currentNow) }
+                        } else {
+                            departures
+                        }
+
+                        if (visibleDepartures.isEmpty()) {
                             Text(stringResource(R.string.ui_83e943), style = MaterialTheme.typography.bodySmall)
                         } else {
-                            val nowTime = TransitScheduleRepository.nowIsrael()
-                            departures.forEach { dep ->
-                                val diff = Duration.between(nowTime, dep.departureAt).toMinutes().coerceAtLeast(0)
+                            visibleDepartures.forEach { dep ->
+                                val diff = if (filterMode == StopFilterMode.NOW) {
+                                    Duration.between(currentNow, dep.departureAt).toMinutes().coerceAtLeast(0)
+                                } else {
+                                    null
+                                }
                                 UpcomingDepartureRow(
                                     dep = dep,
                                     diffMinutes = diff,
