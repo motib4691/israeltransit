@@ -591,7 +591,7 @@
     <string name="ui_91a886">3 (default)</string>
     <string name="ui_e2a82e">Minimum transfer safety buffer:</string>
     <string name="ui_1d6e83">1 min</string>
-    <string name="ui_3f0e55">2 (default)</string>
+    <string name="ui_3f0e55">3 (default)</string>
     <string name="ui_ec48db">15 min</string>
     <string name="ui_425171">Allow walking between transfer stops</string>
     <string name="ui_867737">Allows a short walk (up to 450 m) between nearby stops</string>
